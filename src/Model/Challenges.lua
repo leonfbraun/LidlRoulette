@@ -35,7 +35,6 @@ addonTable.Challenges = {
     { rarity= "Uncommon", tags={ "Negativ", "Sport" }, title= "Dann doch lieber 10 Hs", description="Mache 3 Burpees"},
     { rarity= "Uncommon", tags={ "Negativ", "Clanker", "Musik" }, guitarHero=true, guitarHeroDifficulty="medium", title="WoW-Hero: Medium", description="Spiele einen zufälligen Song der Schwierigkeitsstufe Medium in WoW-Hero. Verfehlst du den Zielscore, zahle Steuern gemäß \"/lidl steuer\" in Silber an die Gilde."},
     { rarity= "Rare", tags={ "Negativ", "Sport" }, title= "Sitzaufs", description="Mache 20 Situps"},
-    { rarity= "Rare", tags={ "Negativ"}, timeInSeconds=600, title= "Rettungssanitäter", description="Heile für die nächsten 15 Minuten ALLE verletzten Spieler in deiner Nähe. Zur Not müssen Verbände herhalten"},
     { rarity= "Rare", tags={ "Positiv", "Clanker" }, timeInSeconds=300, devilMayCryCombo=true, title="Devil May Cry", description="Für 5 Minuten lassen Treffer an Monstern deinen Combo-Meter steigen. Halte die Kombo am Leben und knacke den Highscore!" },
     { rarity= "Rare", tags={ "Positiv", "Clanker" }, timeInSeconds=300, bayonettaCombo=true, title="Witchtime", description="Sammle in 5 Minuten Combo Points. Halte die Kombo am Leben und schlage den Highscore!" },
     { rarity= "Rare", tags={ "Positiv" }, title="For me? *blushes*", description="Deine Mitspieler haben dich lieb. Lass dir von jedem Mitspieler (der Online ist) ein Geschenk geben. (per Post geht auch)"},
