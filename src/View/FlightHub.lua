@@ -39,17 +39,22 @@ local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 local ACCENT = { 0.25, 0.58, 1 }
 local LIDL_RED = { 1, 0.15, 0.15 }
 local NONE = { 0, 0, 0, 0 }
+local DIAMOND = math.rad(45)
 
 local frame
 local titleBar
 local titleText
 local minimizeButton
 local menuButton
+local themeButton
 local body
 local menuPanel
 local gameContainer
 local gameBackdrop
 local menuEntries = {}
+local menuIntros = {}           -- Abspiel-Funktionen, die beim Öffnen des Menüs laufen
+local leaderboardIntros = {}
+local playBodyFade
 local activeGame
 local view = "menu"             -- menu | game | leaderboard
 local testMode = false
@@ -112,13 +117,14 @@ local function ApplyGradient(texture, orientation, from, to)
         CreateColor(to[1], to[2], to[3], to[4]))
 end
 
--- 1-Pixel-Rahmen aus vier Texturen; gibt eine Funktion zum Umfärben zurück.
-local function CreateBorder(owner)
+-- 1-Pixel-Rahmen aus vier Texturen, optional nach innen versetzt; gibt eine Funktion zum Umfärben zurück.
+local function CreateBorder(owner, inset)
+    inset = inset or 0
     local edges = {}
-    local function Edge(pointA, pointB, horizontal)
+    local function Edge(pointA, ax, ay, pointB, bx, by, horizontal)
         local edge = owner:CreateTexture(nil, "BORDER")
-        edge:SetPoint(pointA)
-        edge:SetPoint(pointB)
+        edge:SetPoint(pointA, owner, pointA, ax * inset, ay * inset)
+        edge:SetPoint(pointB, owner, pointB, bx * inset, by * inset)
         if horizontal then
             edge:SetHeight(1)
         else
@@ -126,10 +132,10 @@ local function CreateBorder(owner)
         end
         table.insert(edges, edge)
     end
-    Edge("TOPLEFT", "TOPRIGHT", true)
-    Edge("BOTTOMLEFT", "BOTTOMRIGHT", true)
-    Edge("TOPLEFT", "BOTTOMLEFT", false)
-    Edge("TOPRIGHT", "BOTTOMRIGHT", false)
+    Edge("TOPLEFT", 1, -1, "TOPRIGHT", -1, -1, true)
+    Edge("BOTTOMLEFT", 1, 1, "BOTTOMRIGHT", -1, 1, true)
+    Edge("TOPLEFT", 1, -1, "BOTTOMLEFT", 1, 1, false)
+    Edge("TOPRIGHT", -1, -1, "BOTTOMRIGHT", -1, 1, false)
 
     return function(red, green, blue, alpha)
         for _, edge in ipairs(edges) do
@@ -223,6 +229,145 @@ local function AddShine(owner, strength)
     return shine
 end
 
+-- Zierlinie: Raute in der Mitte, zwei kleine Rauten daneben, Linien, die nach außen auslaufen.
+local function CreateOrnament(parent, width, size)
+    local ornament = CreateFrame("Frame", nil, parent)
+    ornament:SetSize(width, size + 4)
+
+    local diamonds = {}
+    local function Diamond(diamondSize, x)
+        local texture = ornament:CreateTexture(nil, "ARTWORK")
+        texture:SetSize(diamondSize, diamondSize)
+        texture:SetPoint("CENTER", ornament, "CENTER", x, 0)
+        texture:SetRotation(DIAMOND)
+        table.insert(diamonds, texture)
+    end
+    Diamond(size, 0)
+    Diamond(math.max(2, size / 2), -(size + 5))
+    Diamond(math.max(2, size / 2), size + 5)
+
+    local gap = size + 10
+    local lineLeft = ornament:CreateTexture(nil, "ARTWORK")
+    lineLeft:SetHeight(1)
+    lineLeft:SetPoint("LEFT", ornament, "LEFT", 0, 0)
+    lineLeft:SetPoint("RIGHT", ornament, "CENTER", -gap, 0)
+    local lineRight = ornament:CreateTexture(nil, "ARTWORK")
+    lineRight:SetHeight(1)
+    lineRight:SetPoint("LEFT", ornament, "CENTER", gap, 0)
+    lineRight:SetPoint("RIGHT", ornament, "RIGHT", 0, 0)
+
+    function ornament.SetColor(color)
+        for _, texture in ipairs(diamonds) do
+            texture:SetColorTexture(color[1], color[2], color[3], color[4])
+        end
+        ApplyGradient(lineLeft, "HORIZONTAL", RGBA(color, 0), color)
+        ApplyGradient(lineRight, "HORIZONTAL", color, RGBA(color, 0))
+    end
+
+    return ornament
+end
+
+-- ---------------------------------------------------------------------------
+-- Animationen
+-- Alles über AnimationGroups: die Engine spielt sie ab, kein Lua pro Frame.
+-- Sie laufen nur bei Ereignissen (Öffnen, Hover, Wechsel), nie dauerhaft.
+-- ---------------------------------------------------------------------------
+
+-- Einblenden, optional aus einem Versatz heraus gleitend. Gibt eine Abspiel-Funktion zurück.
+local function CreateFadeIn(region, delay, duration, offsetX, offsetY)
+    local group = region:CreateAnimationGroup()
+    group:SetToFinalAlpha(true)
+
+    local sliding = offsetX ~= nil or offsetY ~= nil
+    if sliding then
+        local prepare = group:CreateAnimation("Translation")
+        prepare:SetOffset(offsetX or 0, offsetY or 0)
+        prepare:SetDuration(0.001)
+        prepare:SetStartDelay(delay)
+        prepare:SetOrder(1)
+
+        local slide = group:CreateAnimation("Translation")
+        slide:SetOffset(-(offsetX or 0), -(offsetY or 0))
+        slide:SetDuration(duration)
+        slide:SetSmoothing("OUT")
+        slide:SetOrder(2)
+    end
+
+    local fade = group:CreateAnimation("Alpha")
+    fade:SetFromAlpha(0)
+    fade:SetToAlpha(1)
+    fade:SetDuration(duration)
+    fade:SetSmoothing("OUT")
+    if sliding then
+        fade:SetOrder(2)
+    else
+        fade:SetStartDelay(delay)
+        fade:SetOrder(1)
+    end
+
+    group:SetScript("OnFinished", function()
+        region:SetAlpha(1)
+    end)
+    group:SetScript("OnStop", function()
+        region:SetAlpha(1)
+    end)
+
+    return function()
+        group:Stop()
+        region:SetAlpha(0)
+        group:Play()
+    end
+end
+
+-- Wird von der Mitte aus "gezeichnet" (für Zierlinien).
+local function CreateDrawIn(region, delay, duration)
+    local group = region:CreateAnimationGroup()
+
+    local collapse = group:CreateAnimation("Scale")
+    collapse:SetScale(0.05, 1)
+    collapse:SetOrigin("CENTER", 0, 0)
+    collapse:SetDuration(0.001)
+    collapse:SetStartDelay(delay)
+    collapse:SetOrder(1)
+
+    local expand = group:CreateAnimation("Scale")
+    expand:SetScale(20, 1)
+    expand:SetOrigin("CENTER", 0, 0)
+    expand:SetDuration(duration)
+    expand:SetSmoothing("OUT")
+    expand:SetOrder(2)
+
+    return function()
+        group:Stop()
+        group:Play()
+    end
+end
+
+-- Kurzer Stempel-Puls (größer und zurück), z. B. für das Siegel beim Hover.
+local function CreatePulse(region, amount, duration)
+    local group = region:CreateAnimationGroup()
+
+    local grow = group:CreateAnimation("Scale")
+    grow:SetScale(amount, amount)
+    grow:SetOrigin("CENTER", 0, 0)
+    grow:SetDuration(duration * 0.4)
+    grow:SetSmoothing("OUT")
+    grow:SetOrder(1)
+
+    local shrink = group:CreateAnimation("Scale")
+    shrink:SetScale(1 / amount, 1 / amount)
+    shrink:SetOrigin("CENTER", 0, 0)
+    shrink:SetDuration(duration * 0.6)
+    shrink:SetSmoothing("IN_OUT")
+    shrink:SetOrder(2)
+
+    return function()
+        if not group:IsPlaying() then
+            group:Play()
+        end
+    end
+end
+
 local function FirstLetter(text)
     return text:match("^[%z\1-\127\194-\244][\128-\191]*") or "?"
 end
@@ -231,8 +376,8 @@ end
 -- Themes
 -- ---------------------------------------------------------------------------
 
--- Jede Button-Funktion liefert Hintergrund, Rahmen und Textfarbe für style (solid | ghost)
--- und state (normal | hover | selected).
+-- Jede Button-Funktion liefert Hintergrund, Rahmen, Textfarbe und optional eine innere Linie
+-- für style (solid | ghost) und state (normal | hover | selected).
 local function ModernButton(style, state, accent)
     if state == "selected" then
         return Scale(accent, 0.3, 0.95), Scale(accent, 0.8, 0.8), { 1, 1, 1 }
@@ -261,22 +406,78 @@ local function PhoneButton(style, state, accent)
     return Scale(accent, 0.56), NONE, { 1, 1, 1 }
 end
 
--- Die Schriftrolle färbt alle Buttons einheitlich, die Akzentfarbe des Spiels bleibt ungenutzt.
+-- Schriftrolle: Hauptaktionen sind gestempeltes Siegelwachs, Nebenaktionen eingeprägte Felder.
+-- Die Akzentfarbe des Spiels bleibt ungenutzt, damit das Pergament einheitlich wirkt.
 local function ScrollButton(style, state, _)
     if state == "selected" then
-        return { 0.36, 0.22, 0.1, 0.9 }, { 0.25, 0.14, 0.06, 1 }, { 0.97, 0.9, 0.74 }
+        return { 0.36, 0.22, 0.1, 0.92 }, { 0.22, 0.12, 0.05, 1 }, { 0.97, 0.9, 0.74 }, { 0.72, 0.56, 0.3, 0.6 }
     elseif style == "ghost" then
         if state == "hover" then
-            return { 0.45, 0.3, 0.12, 0.22 }, { 0.35, 0.2, 0.08, 0.8 }, { 0.25, 0.13, 0.05 }
+            return { 0.45, 0.3, 0.12, 0.2 }, { 0.33, 0.19, 0.07, 0.85 }, { 0.22, 0.11, 0.04 }, { 0.33, 0.19, 0.07, 0.4 }
         end
-        return { 0.45, 0.3, 0.12, 0.1 }, { 0.35, 0.2, 0.08, 0.45 }, { 0.32, 0.2, 0.09 }
+        return { 0.45, 0.3, 0.12, 0.08 }, { 0.33, 0.19, 0.07, 0.5 }, { 0.32, 0.2, 0.09 }, { 0.33, 0.19, 0.07, 0.18 }
     elseif state == "hover" then
-        return { 0.58, 0.15, 0.1, 0.95 }, { 0.3, 0.06, 0.04, 1 }, { 1, 0.93, 0.78 }
+        return { 0.58, 0.15, 0.1, 0.96 }, { 0.26, 0.05, 0.03, 1 }, { 1, 0.93, 0.78 }, { 0.92, 0.5, 0.35, 0.65 }
     end
-    return { 0.46, 0.11, 0.07, 0.92 }, { 0.28, 0.06, 0.04, 1 }, { 0.97, 0.88, 0.72 }
+    return { 0.46, 0.11, 0.07, 0.94 }, { 0.26, 0.05, 0.03, 1 }, { 0.97, 0.88, 0.72 }, { 0.78, 0.34, 0.22, 0.5 }
 end
 
+-- Texte, die ein Theme umformulieren darf.
+local DEFAULT_STRINGS = {
+    eyebrow = "BORDUNTERHALTUNG",
+    heading = "Langer Flug?",
+    subheading = "Vertreib dir die Zeit mit einem Minispiel.",
+    leaderboard = "Bestenliste",
+    record = "Rekord: ",
+    noRecord = "Noch kein Rekord",
+    refresh = "Aktualisieren",
+    empty = "Noch keine Einträge. Spiel eine Runde!",
+    menu = "Menü",
+}
+
 local THEMES = {
+    scroll = {
+        name = "Schriftrolle",
+        fonts = { body = FONT_FRIZ, heading = FONT_MORPHEUS },
+        fontDelta = { body = 0, heading = 3 },
+        shadow = 0,
+        layout = { padX = 16, padTop = 24, padBottom = 24 },
+        decor = "scroll",
+        headerAlign = "CENTER",
+        titleAlign = "CENTER",
+        window = { bg = NONE, border = NONE },
+        titleBar = { line = { { 0.4, 0.24, 0.1, 0.7 }, { 0.4, 0.24, 0.1, 0 } }, logo = "seal" },
+        strings = {
+            eyebrow = "KAPITEL DER KURZWEIL",
+            subheading = "Wähle eine Zerstreuung für die lange Reise.",
+            leaderboard = "Ruhmeshalle",
+            record = "Bestmarke: ",
+            noRecord = "Noch unbeschrieben",
+            refresh = "Boten aussenden",
+            empty = "Die Chronik ist noch leer. Schreib Geschichte!",
+            menu = "Zurück",
+        },
+        text = {
+            primary = { 0.24, 0.14, 0.06 }, secondary = { 0.38, 0.26, 0.14 }, muted = { 0.5, 0.4, 0.27 },
+            eyebrow = { 0.55, 0.15, 0.08 }, record = { 0.55, 0.15, 0.08 }, first = { 0.62, 0.45, 0.05 },
+            header = { 0.42, 0.29, 0.15 }, title = { 0.24, 0.14, 0.06 },
+        },
+        podium = { { 0.62, 0.45, 0.05 }, { 0.4, 0.4, 0.44 }, { 0.55, 0.3, 0.12 } },
+        separator = { { 0.4, 0.24, 0.1, 0.6 }, { 0.4, 0.24, 0.1, 0 } },
+        ornament = { 0.45, 0.27, 0.1, 0.75 },
+        card = {
+            bg = { 0.45, 0.3, 0.12, 0.04 }, hoverBg = { 0.45, 0.3, 0.12, 0.1 }, radius = 0,
+            hoverBorder = { 0.35, 0.2, 0.08, 0.3 }, tile = "seal", underline = { 0.45, 0.27, 0.1, 0.45 },
+        },
+        button = ScrollButton,
+        buttonRadius = 0,
+        scrollbar = { track = { 0.35, 0.2, 0.08, 0.15 }, thumb = { 0.45, 0.12, 0.07, 0.7 } },
+        leaderboard = { stripe = { 0.4, 0.25, 0.1, 0.07 }, highlight = { 0.6, 0.15, 0.08 } },
+        gameBackdrop = {
+            bg = { 0.1, 0.075, 0.05, 0.97 }, border = { 0.28, 0.16, 0.06, 1 }, inner = { 0.68, 0.52, 0.26, 0.55 },
+        },
+    },
+
     modern = {
         name = "Modern",
         fonts = { body = FONT_FRIZ, heading = FONT_FRIZ },
@@ -330,37 +531,20 @@ local THEMES = {
         scrollbar = { track = NONE, thumb = { 1, 1, 1, 0.3 } },
         leaderboard = { stripe = { 1, 1, 1, 0.03 }, highlight = { 1, 0.8, 0.3 } },
     },
-
-    scroll = {
-        name = "Schriftrolle",
-        fonts = { body = FONT_FRIZ, heading = FONT_MORPHEUS },
-        fontDelta = { body = 0, heading = 3 },
-        shadow = 0,
-        layout = { padX = 16, padTop = 24, padBottom = 24 },
-        decor = "scroll",
-        window = { bg = NONE, border = NONE },
-        titleBar = { line = { { 0.4, 0.24, 0.1, 0.7 }, { 0.4, 0.24, 0.1, 0 } }, logo = "seal" },
-        text = {
-            primary = { 0.24, 0.14, 0.06 }, secondary = { 0.38, 0.26, 0.14 }, muted = { 0.5, 0.4, 0.27 },
-            eyebrow = { 0.55, 0.15, 0.08 }, record = { 0.55, 0.15, 0.08 }, first = { 0.2, 0.33, 0.55 },
-            header = { 0.42, 0.29, 0.15 }, title = { 0.24, 0.14, 0.06 },
-        },
-        separator = { { 0.4, 0.24, 0.1, 0.6 }, { 0.4, 0.24, 0.1, 0 } },
-        card = {
-            bg = { 0.45, 0.3, 0.12, 0.06 }, hoverBg = { 0.45, 0.3, 0.12, 0.13 }, radius = 0,
-            border = { 0.35, 0.2, 0.08, 0.3 }, hoverBorder = { 0.35, 0.2, 0.08, 0.7 }, tile = "seal",
-        },
-        button = ScrollButton,
-        buttonRadius = 0,
-        scrollbar = { track = { 0.35, 0.2, 0.08, 0.15 }, thumb = { 0.45, 0.12, 0.07, 0.7 } },
-        leaderboard = { stripe = { 0.4, 0.25, 0.1, 0.07 }, highlight = { 0.6, 0.15, 0.08 } },
-        gameBackdrop = { bg = { 0.1, 0.075, 0.05, 0.97 }, border = { 0.3, 0.18, 0.07, 1 } },
-    },
 }
 local THEME_ORDER = { "scroll", "modern", "phone" }
 
+-- Aufklappliste des Design-Buttons
+THEMES.scroll.dropdown = { bg = { 0.9, 0.82, 0.64, 0.98 }, border = { 0.35, 0.2, 0.08, 0.85 }, radius = 0 }
+THEMES.modern.dropdown = { bg = { 0.035, 0.042, 0.07, 0.98 }, border = { 0.18, 0.42, 0.78, 0.8 }, radius = 0 }
+THEMES.phone.dropdown = { bg = { 0.13, 0.135, 0.155, 0.98 }, border = NONE, radius = 10 }
+
 local theme = THEMES.scroll
 local themeHooks = {}
+
+local function L(key)
+    return (theme.strings and theme.strings[key]) or DEFAULT_STRINGS[key]
+end
 
 -- Registriert eine Stilfunktion: läuft sofort und bei jedem Theme-Wechsel erneut.
 local function OnTheme(apply)
@@ -387,8 +571,14 @@ local function CreateText(parent, size, role, colorKey)
     return text
 end
 
-local function SetTextColor(text, colorKey)
-    local color = theme.text[colorKey]
+-- Text, der je nach Theme anders lautet (siehe DEFAULT_STRINGS).
+local function BindString(target, key, prefix)
+    OnTheme(function()
+        target:SetText((prefix or "") .. L(key))
+    end)
+end
+
+local function SetColor(text, color)
     text:SetTextColor(color[1], color[2], color[3])
 end
 
@@ -404,10 +594,15 @@ local function UpdateFlatButton(button)
     elseif button.hovered then
         state = "hover"
     end
-    local background, border, text = theme.button(button.style, state, button.accent)
+    local background, border, text, inner = theme.button(button.style, state, button.accent)
+    inner = inner or NONE
     button.surface:SetColor(background)
     button.setBorder(border[1], border[2], border[3], border[4])
-    button.label:SetTextColor(text[1], text[2], text[3])
+    button.setInner(inner[1], inner[2], inner[3], inner[4])
+    SetColor(button.label, text)
+    for _, texture in ipairs(button.tinted) do
+        texture:SetColorTexture(text[1], text[2], text[3], 1)
+    end
 end
 
 local function CreateFlatButton(parent, width, height, style, accent)
@@ -418,9 +613,12 @@ local function CreateFlatButton(parent, width, height, style, accent)
 
     button.surface = CreateSurface(button, "BACKGROUND", 0)
     button.setBorder = CreateBorder(button)
+    button.setInner = CreateBorder(button, 2)
     button.shine = AddShine(button, button.style == "solid" and 0.05 or 0.03)
 
     button.label = CreateText(button, 11, "body")
+    button.labelX = 0
+    button.tinted = {}       -- Texturen (z. B. Pfeile), die die Textfarbe übernehmen
     button.label:SetPoint("CENTER", button, "CENTER", 0, 0)
     button:SetFontString(button.label)
 
@@ -430,16 +628,16 @@ local function CreateFlatButton(parent, width, height, style, accent)
     end)
     button:SetScript("OnLeave", function(self)
         self.hovered = false
-        self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
+        self.label:SetPoint("CENTER", self, "CENTER", self.labelX, 0)
         UpdateFlatButton(self)
     end)
     button:SetScript("OnMouseDown", function(self)
         if self:IsEnabled() then
-            self.label:SetPoint("CENTER", self, "CENTER", 1, -1)
+            self.label:SetPoint("CENTER", self, "CENTER", self.labelX + 1, -1)
         end
     end)
     button:SetScript("OnMouseUp", function(self)
-        self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
+        self.label:SetPoint("CENTER", self, "CENTER", self.labelX, 0)
     end)
     button:SetScript("OnEnable", UpdateFlatButton)
     button:SetScript("OnDisable", UpdateFlatButton)
@@ -494,19 +692,23 @@ local function UpdateTitle()
             text = text .. " |cffffd100(Pause)|r"
         end
     elseif view == "leaderboard" then
-        text = text .. " |cff8899aa-|r Bestenliste"
+        text = text .. " |cff8899aa-|r " .. L("leaderboard")
     end
     titleText:SetText(text)
 end
 
 local function UpdateGameBackdrop()
     local style = theme.gameBackdrop
-    gameBackdrop.background:SetShown(view == "game" and style ~= nil)
-    if style then
+    local shown = view == "game" and style ~= nil
+    gameBackdrop.background:SetShown(shown)
+    if shown then
         gameBackdrop.background:SetColorTexture(style.bg[1], style.bg[2], style.bg[3], style.bg[4])
-        gameBackdrop.setBorder(style.border[1], style.border[2], style.border[3], view == "game" and style.border[4] or 0)
+        gameBackdrop.setBorder(style.border[1], style.border[2], style.border[3], style.border[4])
+        local inner = style.inner or NONE
+        gameBackdrop.setInner(inner[1], inner[2], inner[3], inner[4])
     else
         gameBackdrop.setBorder(0, 0, 0, 0)
+        gameBackdrop.setInner(0, 0, 0, 0)
     end
 end
 
@@ -527,7 +729,11 @@ local function ApplyLayout()
 
     body:SetShown(not minimized)
     minimizeButton:SetText(minimized and "+" or "-")
-    menuButton:SetShown(view ~= "menu" and not minimized)
+    local showMenuButton = view ~= "menu" and not minimized
+    menuButton:SetShown(showMenuButton)
+    themeButton:SetShown(not minimized)
+    -- Der Titel nutzt den Platz bis zum äußersten sichtbaren Button.
+    titleText:SetPoint("RIGHT", showMenuButton and menuButton or (minimized and minimizeButton or themeButton), "LEFT", -6, 0)
     UpdateTitle()
 end
 
@@ -592,14 +798,18 @@ local function RefreshLeaderboard()
             row.lines:SetText(tostring(entry.lines))
             row.lines:SetShown(leaderboardGame.secondaryLabel ~= nil)
             row.score:SetText(FormatNumber(entry.score))
-            local colorKey = "primary"
+
+            local color = theme.text.primary
             if entry.isMe then
-                colorKey = "record"
+                color = theme.text.record
+            elseif theme.podium and theme.podium[item.rank] then
+                color = theme.podium[item.rank]
             elseif item.rank == 1 then
-                colorKey = "first"
+                color = theme.text.first
             end
-            SetTextColor(row.name, colorKey)
-            SetTextColor(row.score, colorKey)
+            SetColor(row.name, color)
+            SetColor(row.score, color)
+            SetColor(row.rank, (theme.podium and theme.podium[item.rank]) or theme.text.secondary)
             row.highlight:SetShown(entry.isMe)
         end
     end
@@ -624,6 +834,9 @@ local function CreateLeaderboard()
             leaderboardModeId = leaderboardGame.modes[index].id
             PlaySound(CLICK_SOUND)
             RefreshLeaderboard()
+            for _, play in ipairs(leaderboardIntros) do
+                play()
+            end
         end)
         leaderboardTabs[index] = tab
     end
@@ -672,22 +885,24 @@ local function CreateLeaderboard()
                 RGBA(current.leaderboard.highlight, 0.04))
         end)
 
-        row.rank = Column(row, 11, "LEFT", 4, "LEFT", "secondary")
+        row.rank = Column(row, 11, "LEFT", 4, "LEFT")
         row.name = Column(row, 12, "LEFT", 34, "LEFT")
         row.name:SetWidth(170)
         row.name:SetWordWrap(false)
         row.lines = Column(row, 11, "RIGHT", -96, "RIGHT", "secondary")
         row.score = Column(row, 12, "RIGHT", -6, "RIGHT")
         leaderboardRows[index] = row
+        -- Zeilen erscheinen nacheinander, wie frisch in die Chronik geschrieben.
+        table.insert(leaderboardIntros, CreateFadeIn(row, (index - 1) * 0.025, 0.22, 6, 0))
     end
 
     leaderboardEmptyText = CreateText(leaderboardPanel, 12, "body", "muted")
     leaderboardEmptyText:SetPoint("TOP", leaderboardPanel, "TOP", 0, -150)
-    leaderboardEmptyText:SetText("Noch keine Einträge. Spiel eine Runde!")
+    BindString(leaderboardEmptyText, "empty")
 
     local refreshButton = CreateFlatButton(leaderboardPanel, 130, 22, "solid")
     refreshButton:SetPoint("BOTTOM", leaderboardPanel, "BOTTOM", 0, 14)
-    refreshButton:SetText("Aktualisieren")
+    BindString(refreshButton, "refresh")
     refreshButton:SetScript("OnClick", function()
         PlaySound(CLICK_SOUND)
         if not addonTable.Leaderboard.GetGuildName() then
@@ -710,11 +925,11 @@ local function RefreshMenu()
             local best = addonTable.Leaderboard.GetPersonalBest(entry.game.id, mode.id)
             local record = entry.records[index]
             if best > 0 then
-                record:SetText("Rekord: " .. FormatNumber(best))
-                SetTextColor(record, "record")
+                record:SetText(L("record") .. FormatNumber(best))
+                SetColor(record, theme.text.record)
             else
-                record:SetText("Noch kein Rekord")
-                SetTextColor(record, "muted")
+                record:SetText(L("noRecord"))
+                SetColor(record, theme.text.muted)
             end
         end
     end
@@ -727,8 +942,14 @@ local function ShowView(newView)
     leaderboardPanel:SetShown(view == "leaderboard")
     if view == "menu" then
         RefreshMenu()
+        for _, play in ipairs(menuIntros) do
+            play()
+        end
     elseif view == "leaderboard" then
         RefreshLeaderboard()
+        for _, play in ipairs(leaderboardIntros) do
+            play()
+        end
     end
     UpdateGameBackdrop()
     ApplyLayout()
@@ -787,8 +1008,12 @@ local function CreateMenuEntry(game, index, list)
     bar:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
     bar:SetColorTexture(accent[1] * 0.8, accent[2] * 0.8, accent[3] * 0.8, 0.9)
 
+    -- Zierlinie im Abstand unter der Karte (Schriftrolle)
+    local underline = CreateOrnament(card, CARD_WIDTH - 60, 4)
+    underline:SetPoint("TOP", card, "BOTTOM", 0, -1)
+
     -- Spielsymbol: Kachel mit Anfangsbuchstaben, neben Titel und Beschreibung.
-    -- Je nach Theme eine kantige Kachel, ein App-Icon oder ein Wachssiegel.
+    -- Je nach Theme eine kantige Kachel, ein App-Icon oder ein Wachssiegel mit Prägerand.
     local tile = CreateFrame("Frame", nil, card)
     tile:SetSize(TILE_SIZE, TILE_SIZE)
     tile:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -10)
@@ -796,6 +1021,14 @@ local function CreateMenuEntry(game, index, list)
     tileGradient:SetAllPoints()
     ApplyGradient(tileGradient, "VERTICAL", Scale(accent, 0.18), Scale(accent, 0.38))
     local tileSurface = CreateSurface(tile, "BACKGROUND", 1)
+    local sealInner = CreateSurface(tile, "BACKGROUND", 2, 3)
+    sealInner:SetRadius(TILE_SIZE / 2 - 3)
+    sealInner:SetColor({ 0.6, 0.16, 0.1, 1 })
+    local sealShine = tile:CreateTexture(nil, "ARTWORK")
+    sealShine:SetTexture(CIRCLE)
+    sealShine:SetSize(9, 6)
+    sealShine:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -6)
+    sealShine:SetVertexColor(1, 0.75, 0.6, 0.25)
     local setTileBorder = CreateBorder(tile)
     local letter = CreateText(tile, 16, "heading")
     letter:SetPoint("CENTER", tile, "CENTER", 1, 0)
@@ -827,12 +1060,19 @@ local function CreateMenuEntry(game, index, list)
         setBorder(border[1], border[2], border[3], border[4])
     end
 
+    -- Karten gleiten beim Öffnen des Menüs nacheinander herein; das Symbol stempelt beim Hover.
+    table.insert(menuIntros, CreateFadeIn(card, 0.08 + (index - 1) * 0.05, 0.3, 12, 0))
+    local playStamp = CreatePulse(tile, 1.14, 0.24)
+
     -- Hover ohne OnUpdate: Karte und ihre Buttons prüfen beim Betreten/Verlassen, ob die Maus noch drauf ist.
     local function UpdateHover()
         local hovered = card:IsMouseOver()
         if hovered ~= entry.hovered then
             entry.hovered = hovered
             ApplyHoverStyle()
+            if hovered then
+                playStamp()
+            end
         end
     end
     card:SetScript("OnEnter", UpdateHover)
@@ -861,7 +1101,7 @@ local function CreateMenuEntry(game, index, list)
 
     local leaderboardButton = AddButton(CreateFlatButton(card, LEADERBOARD_BUTTON_WIDTH, 22, "ghost"))
     leaderboardButton:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 18)
-    leaderboardButton:SetText("Bestenliste")
+    BindString(leaderboardButton, "leaderboard")
     leaderboardButton:SetScript("OnClick", function()
         PlaySound(CLICK_SOUND)
         ShowLeaderboard(game)
@@ -872,24 +1112,29 @@ local function CreateMenuEntry(game, index, list)
         background:SetRadius(style.radius)
         glow:SetShown(style.glow == true)
         bar:SetShown(style.bar == true)
+        underline:SetShown(style.underline ~= nil)
+        if style.underline then
+            underline.SetColor(style.underline)
+        end
 
         local tileStyle = style.tile
         tileGradient:SetShown(tileStyle == "modern")
         tileSurface:SetShown(tileStyle == "app" or tileStyle == "seal")
+        sealInner:SetShown(tileStyle == "seal")
+        sealShine:SetShown(tileStyle == "seal")
         if tileStyle == "modern" then
             setTileBorder(accent[1] * 0.7, accent[2] * 0.7, accent[3] * 0.7, 0.7)
-            local light = Lighten(accent, 0.55)
-            letter:SetTextColor(light[1], light[2], light[3])
+            SetColor(letter, Lighten(accent, 0.55))
         elseif tileStyle == "app" then
             setTileBorder(0, 0, 0, 0)
             tileSurface:SetRadius(8)
             tileSurface:SetColor(Scale(accent, 0.75))
-            letter:SetTextColor(1, 1, 1)
+            SetColor(letter, { 1, 1, 1 })
         elseif tileStyle == "seal" then
             setTileBorder(0, 0, 0, 0)
             tileSurface:SetRadius(TILE_SIZE / 2)
-            tileSurface:SetColor({ 0.5, 0.12, 0.08, 1 })
-            letter:SetTextColor(0.97, 0.88, 0.72)
+            tileSurface:SetColor({ 0.4, 0.08, 0.05, 1 })
+            SetColor(letter, { 0.98, 0.86, 0.66 })
         end
         ApplyHoverStyle()
     end)
@@ -897,51 +1142,56 @@ local function CreateMenuEntry(game, index, list)
     table.insert(menuEntries, entry)
 end
 
-local SetTheme
-
 local function CreateMenu()
     menuPanel = CreateFrame("Frame", nil, body)
     menuPanel:SetAllPoints()
 
     local games = addonTable.FlightGames
 
-    -- Kopfbereich
+    -- Kopfbereich: links ausgerichtet oder (Schriftrolle) zentriert mit Zierlinie.
     local eyebrow = CreateText(menuPanel, 9, "body", "eyebrow")
-    eyebrow:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 18, -14)
-    eyebrow:SetText("BORDUNTERHALTUNG")
+    BindString(eyebrow, "eyebrow")
 
     local heading = CreateText(menuPanel, 19, "heading", "primary")
-    heading:SetPoint("TOPLEFT", eyebrow, "BOTTOMLEFT", 0, -4)
-    heading:SetText("Langer Flug?")
+    BindString(heading, "heading")
 
     local subheading = CreateText(menuPanel, 11, "body", "secondary")
-    subheading:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -4)
-    subheading:SetText("Vertreib dir die Zeit mit einem Minispiel.")
-
-    -- Links-/Rechtsklick schaltet durch die Designs.
-    local themeButton = CreateFlatButton(menuPanel, 130, 20, "ghost")
-    themeButton:SetPoint("TOPRIGHT", menuPanel, "TOPRIGHT", -16, -16)
-    themeButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    themeButton:SetScript("OnClick", function(_, mouseButton)
-        local current = 1
-        for index, id in ipairs(THEME_ORDER) do
-            if THEMES[id] == theme then
-                current = index
-            end
-        end
-        local step = mouseButton == "RightButton" and -1 or 1
-        PlaySound(CLICK_SOUND)
-        SetTheme(THEME_ORDER[(current - 1 + step) % #THEME_ORDER + 1])
-    end)
-    OnTheme(function(current)
-        themeButton:SetText("Design: " .. current.name)
-    end)
+    BindString(subheading, "subheading")
 
     local separator = menuPanel:CreateTexture(nil, "ARTWORK")
     separator:SetHeight(1)
     separator:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 16, -(MENU_LIST_TOP - 9))
     separator:SetPoint("TOPRIGHT", menuPanel, "TOPRIGHT", -16, -(MENU_LIST_TOP - 9))
+
+    local ornament = CreateOrnament(menuPanel, CARD_WIDTH - 40, 6)
+    ornament:SetPoint("TOP", subheading, "BOTTOM", 0, -2)
+
+    -- Kopf blendet ein, die Zierlinie wird von der Mitte aus gezogen.
+    table.insert(menuIntros, CreateFadeIn(eyebrow, 0, 0.3))
+    table.insert(menuIntros, CreateFadeIn(heading, 0.05, 0.35, 0, -6))
+    table.insert(menuIntros, CreateFadeIn(subheading, 0.12, 0.35))
+    table.insert(menuIntros, CreateDrawIn(ornament, 0.15, 0.5))
+
     OnTheme(function(current)
+        local centered = current.headerAlign == "CENTER"
+        eyebrow:ClearAllPoints()
+        heading:ClearAllPoints()
+        subheading:ClearAllPoints()
+        if centered then
+            eyebrow:SetPoint("TOP", menuPanel, "TOP", 0, -10)
+            heading:SetPoint("TOP", eyebrow, "BOTTOM", 0, -3)
+            subheading:SetPoint("TOP", heading, "BOTTOM", 0, -2)
+        else
+            eyebrow:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 18, -14)
+            heading:SetPoint("TOPLEFT", eyebrow, "BOTTOMLEFT", 0, -4)
+            subheading:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -4)
+        end
+
+        ornament:SetShown(current.ornament ~= nil)
+        separator:SetShown(current.ornament == nil)
+        if current.ornament then
+            ornament.SetColor(current.ornament)
+        end
         ApplyGradient(separator, "HORIZONTAL", current.separator[1], current.separator[2])
     end)
 
@@ -961,8 +1211,9 @@ local function CreateMenu()
         CreateMenuEntry(game, index, list)
     end
 
+    -- Platz für die Zierlinie unter der letzten Karte
     local viewportHeight = BODY_HEIGHT - MENU_LIST_TOP - MENU_LIST_BOTTOM
-    local contentHeight = #games * ENTRY_HEIGHT + math.max(0, #games - 1) * ENTRY_SPACING
+    local contentHeight = #games * (ENTRY_HEIGHT + ENTRY_SPACING)
     local maxScroll = math.max(0, contentHeight - viewportHeight)
     local scroll = 0
 
@@ -1113,45 +1364,126 @@ local function CreatePhoneDecor()
     }
 end
 
+-- Pergament zwischen zwei Holzstäben. Alles statisch: ausgefranste Ränder, gealterte Ecken,
+-- Flecken und die Rundung, wo das Papier um die Stäbe läuft.
 local function CreateScrollDecor()
-    local regions = {}
-    local function Add(region)
-        table.insert(regions, region)
+    local always = {}       -- auch in der eingerollten (minimierten) Rolle
+    local fullOnly = {}     -- nur ausgerollt
+    local edgeSegments = {}
+    local function Add(region, full)
+        table.insert(full and fullOnly or always, region)
         return region
     end
 
-    local paper = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -7))
-    paper:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -12)
-    paper:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -8, 12)
-    paper:SetColorTexture(0.87, 0.78, 0.6, 1)
+    -- Feste Zufallsfolge, damit die Ränder bei jedem Laden gleich aussehen.
+    local seed = 20240
+    local function Random()
+        seed = (seed * 16807) % 2147483647
+        return seed / 2147483647
+    end
 
+    local paperColor = { 0.87, 0.78, 0.6 }
+    local inkBrown = { 0.42, 0.26, 0.1 }
+
+    local paper = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -7))
+    paper:SetPoint("TOPLEFT", frame, "TOPLEFT", 11, -12)
+    paper:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -11, 12)
+    paper:SetColorTexture(paperColor[1], paperColor[2], paperColor[3], 1)
+
+    -- Leichter Farbverlauf: oben etwas heller, unten wärmer.
+    local tint = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -6))
+    tint:SetAllPoints(paper)
+    ApplyGradient(tint, "VERTICAL", { 0.7, 0.5, 0.25, 0.12 }, { 1, 0.97, 0.88, 0.12 })
+
+    -- Ausgefranste Ränder: unregelmäßige Papierstücke, die links und rechts über die Kante ragen.
+    local maxPaperHeight = TITLE_HEIGHT + BODY_HEIGHT + 24
+    for _, side in ipairs({ "LEFT", "RIGHT" }) do
+        local y = 3
+        while y < maxPaperHeight - 6 do
+            local height = 3 + math.floor(Random() * 9)
+            local width = 1 + math.floor(Random() * 4)
+            local shade = 0.9 + Random() * 0.1
+            local segment = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
+            segment:SetSize(width, height)
+            if side == "LEFT" then
+                segment:SetPoint("TOPRIGHT", paper, "TOPLEFT", 0, -y)
+            else
+                segment:SetPoint("TOPLEFT", paper, "TOPRIGHT", 0, -y)
+            end
+            segment:SetColorTexture(0.72 * shade, 0.6 * shade, 0.42 * shade, 1)
+            table.insert(edgeSegments, { texture = segment, bottom = y + height })
+            y = y + height
+        end
+    end
+
+    -- Nachgedunkelte Kanten
     local edgeColor = { 0.45, 0.3, 0.13 }
-    local leftEdge = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -6))
+    local leftEdge = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -5))
     leftEdge:SetPoint("TOPLEFT", paper, "TOPLEFT")
     leftEdge:SetPoint("BOTTOMLEFT", paper, "BOTTOMLEFT")
     leftEdge:SetWidth(30)
-    ApplyGradient(leftEdge, "HORIZONTAL", RGBA(edgeColor, 0.4), RGBA(edgeColor, 0))
+    ApplyGradient(leftEdge, "HORIZONTAL", RGBA(edgeColor, 0.42), RGBA(edgeColor, 0))
 
-    local rightEdge = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -6))
+    local rightEdge = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -5))
     rightEdge:SetPoint("TOPRIGHT", paper, "TOPRIGHT")
     rightEdge:SetPoint("BOTTOMRIGHT", paper, "BOTTOMRIGHT")
     rightEdge:SetWidth(30)
-    ApplyGradient(rightEdge, "HORIZONTAL", RGBA(edgeColor, 0), RGBA(edgeColor, 0.4))
+    ApplyGradient(rightEdge, "HORIZONTAL", RGBA(edgeColor, 0), RGBA(edgeColor, 0.42))
+
+    -- Gealterte Ecken: gestapelte Viertelkreise ergeben einen weichen Verlauf.
+    for _, corner in ipairs({
+        { "TOPLEFT", 0.5, 1, 0.5, 1 }, { "TOPRIGHT", 0, 0.5, 0.5, 1 },
+        { "BOTTOMLEFT", 0.5, 1, 0, 0.5 }, { "BOTTOMRIGHT", 0, 0.5, 0, 0.5 },
+    }) do
+        for _, radius in ipairs({ 110, 75, 45, 22 }) do
+            local texture = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -5), true)
+            texture:SetTexture(CIRCLE)
+            texture:SetTexCoord(corner[2], corner[3], corner[4], corner[5])
+            texture:SetSize(radius, radius)
+            texture:SetPoint(corner[1], paper, corner[1])
+            texture:SetVertexColor(0.4, 0.24, 0.08, 0.06)
+        end
+    end
+
+    -- Ein paar Flecken auf dem Pergament
+    for _, stain in ipairs({ { 238, 150, 74 }, { 30, 330, 96 }, { 275, 440, 52 }, { 120, 236, 34 } }) do
+        for _, part in ipairs({ { 0, 0, 1, 0.045 }, { 0.18, 0.22, 0.55, 0.05 } }) do
+            local size = stain[3] * part[3]
+            local texture = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -4), true)
+            texture:SetTexture(CIRCLE)
+            texture:SetSize(size, size * 0.85)
+            texture:SetPoint("TOPLEFT", paper, "TOPLEFT", stain[1] + stain[3] * part[1], -(stain[2] + stain[3] * part[2]))
+            texture:SetVertexColor(0.5, 0.32, 0.1, part[4])
+        end
+    end
+
+    -- Wo das Papier um die Stäbe läuft: heller Wulst, darunter Schatten.
+    local curlTop = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -3))
+    curlTop:SetPoint("TOPLEFT", paper, "TOPLEFT", 0, -9)
+    curlTop:SetPoint("TOPRIGHT", paper, "TOPRIGHT", 0, -9)
+    curlTop:SetHeight(5)
+    ApplyGradient(curlTop, "VERTICAL", { 0.74, 0.62, 0.42, 1 }, { 0.97, 0.91, 0.78, 1 })
+
+    local curlBottom = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -3))
+    curlBottom:SetPoint("BOTTOMLEFT", paper, "BOTTOMLEFT", 0, 9)
+    curlBottom:SetPoint("BOTTOMRIGHT", paper, "BOTTOMRIGHT", 0, 9)
+    curlBottom:SetHeight(5)
+    ApplyGradient(curlBottom, "VERTICAL", { 0.97, 0.91, 0.78, 1 }, { 0.74, 0.62, 0.42, 1 })
 
     local shadowColor = { 0.3, 0.18, 0.07 }
-    local topShadow = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -5))
-    topShadow:SetPoint("TOPLEFT", paper, "TOPLEFT")
-    topShadow:SetPoint("TOPRIGHT", paper, "TOPRIGHT")
-    topShadow:SetHeight(16)
-    ApplyGradient(topShadow, "VERTICAL", RGBA(shadowColor, 0), RGBA(shadowColor, 0.45))
+    local topShadow = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -3), true)
+    topShadow:SetPoint("TOPLEFT", paper, "TOPLEFT", 0, -14)
+    topShadow:SetPoint("TOPRIGHT", paper, "TOPRIGHT", 0, -14)
+    topShadow:SetHeight(14)
+    ApplyGradient(topShadow, "VERTICAL", RGBA(shadowColor, 0), RGBA(shadowColor, 0.35))
 
-    local bottomShadow = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -5))
-    bottomShadow:SetPoint("BOTTOMLEFT", paper, "BOTTOMLEFT")
-    bottomShadow:SetPoint("BOTTOMRIGHT", paper, "BOTTOMRIGHT")
-    bottomShadow:SetHeight(16)
-    ApplyGradient(bottomShadow, "VERTICAL", RGBA(shadowColor, 0.45), RGBA(shadowColor, 0))
+    local bottomShadow = Add(frame:CreateTexture(nil, "BACKGROUND", nil, -3), true)
+    bottomShadow:SetPoint("BOTTOMLEFT", paper, "BOTTOMLEFT", 0, 14)
+    bottomShadow:SetPoint("BOTTOMRIGHT", paper, "BOTTOMRIGHT", 0, 14)
+    bottomShadow:SetHeight(14)
+    ApplyGradient(bottomShadow, "VERTICAL", RGBA(shadowColor, 0.35), RGBA(shadowColor, 0))
 
-    -- Holzstäbe oben und unten, mit runden Knäufen an den Enden.
+    -- Holzstäbe mit Maserung, Messingringen und gedrechselten Knäufen.
     local function CreateRod(point)
         local rod = Add(CreateFrame("Frame", nil, frame))
         rod:SetHeight(18)
@@ -1171,29 +1503,64 @@ local function CreateScrollDecor()
         lower:SetHeight(9)
         ApplyGradient(lower, "VERTICAL", { 0.24, 0.13, 0.05, 1 }, { 0.5, 0.31, 0.14, 1 })
 
+        for _, grain in ipairs({ { -4, 0.18 }, { -7, 0.12 }, { -12, 0.2 }, { -15, 0.15 } }) do
+            local line = rod:CreateTexture(nil, "ARTWORK", nil, 1)
+            line:SetHeight(1)
+            line:SetPoint("TOPLEFT", rod, "TOPLEFT", 16, grain[1])
+            line:SetPoint("TOPRIGHT", rod, "TOPRIGHT", -16, grain[1])
+            ApplyGradient(line, "HORIZONTAL", { 0.2, 0.1, 0.03, 0 }, { 0.2, 0.1, 0.03, grain[2] })
+        end
+
         for _, side in ipairs({ "LEFT", "RIGHT" }) do
+            local direction = side == "LEFT" and 1 or -1
+            for _, ring in ipairs({ 9, 14 }) do
+                local band = rod:CreateTexture(nil, "ARTWORK", nil, 2)
+                band:SetSize(ring == 9 and 3 or 2, 18)
+                band:SetPoint(side, rod, side, direction * ring, 0)
+                ApplyGradient(band, "VERTICAL", { 0.42, 0.3, 0.08, 1 }, { 0.92, 0.78, 0.42, 1 })
+            end
+
             local knob = CreateFrame("Frame", nil, rod)
             knob:SetSize(12, 24)
-            knob:SetPoint(side, rod, side, side == "LEFT" and -7 or 7, 0)
+            knob:SetPoint(side, rod, side, -direction * 7, 0)
             local outer = CreateSurface(knob, "ARTWORK", 0, 0)
             outer:SetRadius(6)
-            outer:SetColor({ 0.3, 0.18, 0.07, 1 })
+            outer:SetColor({ 0.28, 0.16, 0.06, 1 })
             local inner = CreateSurface(knob, "ARTWORK", 1, 2)
             inner:SetRadius(4)
-            inner:SetColor({ 0.62, 0.45, 0.2, 1 })
+            inner:SetColor({ 0.6, 0.43, 0.19, 1 })
+            local highlight = knob:CreateTexture(nil, "OVERLAY")
+            highlight:SetSize(3, 9)
+            highlight:SetPoint("TOPLEFT", knob, "TOPLEFT", 4, -5)
+            highlight:SetColorTexture(1, 0.9, 0.65, 0.35)
         end
     end
     CreateRod("TOP")
     CreateRod("BOTTOM")
 
+    -- Kleine Zierlinie über dem unteren Stab
+    local footerOrnament = Add(CreateOrnament(frame, 160, 4), true)
+    footerOrnament:SetPoint("BOTTOM", frame, "BOTTOM", 0, 26)
+    footerOrnament.SetColor(RGBA(inkBrown, 0.35))
+    footerOrnament:SetFrameLevel(frame:GetFrameLevel() + 3)
+
     return {
-        SetActive = function(active)
-            for _, region in ipairs(regions) do
+        SetActive = function(active, minimized)
+            for _, region in ipairs(always) do
                 region:SetShown(active)
+            end
+            for _, region in ipairs(fullOnly) do
+                region:SetShown(active and not minimized)
+            end
+            local paperHeight = frame:GetHeight() - 24
+            for _, segment in ipairs(edgeSegments) do
+                segment.texture:SetShown(active and segment.bottom <= paperHeight)
             end
         end,
     }
 end
+
+local SetTheme
 
 local function CreateTitleBar()
     titleBar = CreateFrame("Frame", nil, frame)
@@ -1222,6 +1589,9 @@ local function CreateTitleBar()
     logoGradient:SetAllPoints()
     ApplyGradient(logoGradient, "VERTICAL", { 0.06, 0.2, 0.45, 1 }, { 0.15, 0.4, 0.75, 1 })
     local logoSurface = CreateSurface(logo, "BACKGROUND", 1)
+    local logoInner = CreateSurface(logo, "BACKGROUND", 2, 2)
+    logoInner:SetRadius(7)
+    logoInner:SetColor({ 0.6, 0.16, 0.1, 1 })
     local setLogoBorder = CreateBorder(logo)
     local logoDot = logo:CreateTexture(nil, "OVERLAY")
     logoDot:SetSize(4, 4)
@@ -1237,9 +1607,89 @@ local function CreateTitleBar()
         FlightHubUi.SetMinimized(not IsMinimized())
     end)
 
+    -- Fester Platz direkt neben dem Minimieren-Button, in jeder Ansicht sichtbar.
+    -- Klappt eine Liste der Designs auf.
+    themeButton = CreateFlatButton(titleBar, 66, 18, "ghost")
+    themeButton:SetPoint("RIGHT", minimizeButton, "LEFT", -4, 0)
+    themeButton:SetText("Design")
+    themeButton.labelX = -5
+    themeButton.label:SetPoint("CENTER", themeButton, "CENTER", themeButton.labelX, 0)
+    -- Pfeil nach unten aus zwei schrägen Strichen
+    for _, stroke in ipairs({ { -1.5, -DIAMOND }, { 1.5, DIAMOND } }) do
+        local line = themeButton:CreateTexture(nil, "OVERLAY")
+        line:SetSize(5, 1)
+        line:SetPoint("CENTER", themeButton, "RIGHT", -10 + stroke[1], -1)
+        line:SetRotation(stroke[2])
+        table.insert(themeButton.tinted, line)
+    end
+    UpdateFlatButton(themeButton)
+
+    -- Unsichtbare Fläche über dem ganzen Bildschirm: ein Klick daneben schließt die Liste.
+    local clickCatcher = CreateFrame("Frame", nil, UIParent)
+    clickCatcher:SetAllPoints(UIParent)
+    clickCatcher:SetFrameStrata("DIALOG")
+    clickCatcher:EnableMouse(true)
+    clickCatcher:Hide()
+
+    local dropdown = CreateFrame("Frame", nil, frame)
+    dropdown:SetFrameStrata("DIALOG")
+    dropdown:SetFrameLevel(clickCatcher:GetFrameLevel() + 10)
+    dropdown:SetPoint("TOPRIGHT", themeButton, "BOTTOMRIGHT", 0, -4)
+    dropdown:EnableMouse(true)
+    dropdown:Hide()
+    local dropdownSurface = CreateSurface(dropdown, "BACKGROUND", 0)
+    local setDropdownBorder = CreateBorder(dropdown)
+
+    local entryWidth, entryHeight, padding = 116, 20, 4
+    dropdown:SetSize(entryWidth + 2 * padding, #THEME_ORDER * (entryHeight + 2) - 2 + 2 * padding)
+    local dropdownEntries = {}
+    for index, id in ipairs(THEME_ORDER) do
+        local entry = CreateFlatButton(dropdown, entryWidth, entryHeight, "ghost")
+        entry:SetPoint("TOPLEFT", dropdown, "TOPLEFT", padding, -padding - (index - 1) * (entryHeight + 2))
+        entry:SetText(THEMES[id].name)
+        entry:SetScript("OnClick", function()
+            PlaySound(CLICK_SOUND)
+            dropdown:Hide()
+            SetTheme(id)
+        end)
+        dropdownEntries[id] = entry
+    end
+
+    -- Das aktive Design erscheint als ausgewählt und ist nicht klickbar.
+    local function RefreshDropdown()
+        for id, entry in pairs(dropdownEntries) do
+            entry:SetEnabled(THEMES[id] ~= theme)
+        end
+    end
+    OnTheme(function(current)
+        local style = current.dropdown
+        dropdownSurface:SetRadius(style.radius)
+        dropdownSurface:SetColor(style.bg)
+        setDropdownBorder(style.border[1], style.border[2], style.border[3], style.border[4])
+        RefreshDropdown()
+    end)
+
+    local playDropdownIn = CreateFadeIn(dropdown, 0, 0.15, 0, 6)
+    dropdown:SetScript("OnShow", function()
+        clickCatcher:Show()
+        RefreshDropdown()
+        playDropdownIn()
+    end)
+    dropdown:SetScript("OnHide", function()
+        clickCatcher:Hide()
+    end)
+    clickCatcher:SetScript("OnMouseDown", function()
+        dropdown:Hide()
+    end)
+    themeButton:SetScript("OnClick", function()
+        PlaySound(CLICK_SOUND)
+        dropdown:SetShown(not dropdown:IsShown())
+    end)
+
+    -- Zurück-Button links daneben, nur außerhalb des Menüs sichtbar.
     menuButton = CreateFlatButton(titleBar, 56, 18, "ghost")
-    menuButton:SetPoint("RIGHT", minimizeButton, "LEFT", -4, 0)
-    menuButton:SetText("Menü")
+    menuButton:SetPoint("RIGHT", themeButton, "LEFT", -4, 0)
+    BindString(menuButton, "menu")
     menuButton:SetScript("OnClick", function()
         StopActiveGame("menu")
         ShowView("menu")
@@ -1247,8 +1697,6 @@ local function CreateTitleBar()
 
     titleText = CreateText(titleBar, 12, "body", "title")
     titleText:SetPoint("LEFT", logo, "RIGHT", 7, 0)
-    titleText:SetPoint("RIGHT", minimizeButton, "LEFT", -6, 0)
-    titleText:SetJustifyH("LEFT")
     titleText:SetWordWrap(false)
 
     OnTheme(function(current)
@@ -1258,24 +1706,26 @@ local function CreateTitleBar()
             ApplyGradient(titleGradient, "HORIZONTAL", style.gradient[1], style.gradient[2])
         end
         ApplyGradient(titleLine, "HORIZONTAL", style.line[1], style.line[2])
+        titleText:SetJustifyH(current.titleAlign or "LEFT")
 
         local logoStyle = style.logo
         logoGradient:SetShown(logoStyle == "modern")
         logoSurface:SetShown(logoStyle == "phone" or logoStyle == "seal")
+        logoInner:SetShown(logoStyle == "seal")
         logoDot:SetShown(logoStyle ~= "seal")
         if logoStyle == "modern" then
             setLogoBorder(0.45, 0.65, 0.95, 0.7)
-            logoLetter:SetTextColor(1, 1, 1)
+            SetColor(logoLetter, { 1, 1, 1 })
         elseif logoStyle == "phone" then
             setLogoBorder(0, 0, 0, 0)
             logoSurface:SetRadius(5)
             logoSurface:SetColor({ 0.15, 0.4, 0.8, 1 })
-            logoLetter:SetTextColor(1, 1, 1)
+            SetColor(logoLetter, { 1, 1, 1 })
         elseif logoStyle == "seal" then
             setLogoBorder(0, 0, 0, 0)
             logoSurface:SetRadius(9)
-            logoSurface:SetColor({ 0.5, 0.12, 0.08, 1 })
-            logoLetter:SetTextColor(0.97, 0.88, 0.72)
+            logoSurface:SetColor({ 0.4, 0.08, 0.05, 1 })
+            SetColor(logoLetter, { 0.98, 0.86, 0.66 })
         end
     end)
 end
@@ -1327,14 +1777,18 @@ local function Initialize()
     body:SetPoint("TOPLEFT", titleBar, "BOTTOMLEFT", 0, 0)
     body:SetSize(FRAME_WIDTH, BODY_HEIGHT)
 
-    -- Dunkler Untergrund hinter den Spielen, falls das Theme selbst hell ist (Schriftrolle).
+    -- Dunkler Untergrund mit Bilderrahmen hinter den Spielen, falls das Theme selbst hell ist (Schriftrolle).
     gameBackdrop = { background = body:CreateTexture(nil, "BACKGROUND") }
     gameBackdrop.background:SetAllPoints()
     gameBackdrop.setBorder = CreateBorder(body)
+    gameBackdrop.setInner = CreateBorder(body, 3)
 
     gameContainer = CreateFrame("Frame", nil, body)
     gameContainer:SetAllPoints()
     gameContainer:Hide()
+
+    -- Inhalt blendet beim Design-Wechsel und beim Ausrollen sanft ein.
+    playBodyFade = CreateFadeIn(body, 0, 0.3)
 
     CreateMenu()
     CreateLeaderboard()
@@ -1371,6 +1825,7 @@ SetTheme = function(themeId)
     RefreshMenu()
     RefreshLeaderboard()
     ApplyLayout()
+    playBodyFade()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1378,6 +1833,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function FlightHubUi.SetMinimized(minimized)
+    local wasMinimized = IsMinimized()
     GetHubSettings().minimized = minimized and true or false
     if not frame then
         return
@@ -1386,6 +1842,9 @@ function FlightHubUi.SetMinimized(minimized)
         activeGame.game.module.Pause()
     end
     ApplyLayout()
+    if wasMinimized and not minimized and frame:IsShown() then
+        playBodyFade()
+    end
 end
 
 function FlightHubUi.Open(isTest)
