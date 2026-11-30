@@ -27,6 +27,10 @@ local function EnsureSavedSettings()
     if LidlRouletteDB.settings.areMusicChallengesEnabled == nil then
         LidlRouletteDB.settings.areMusicChallengesEnabled = true
     end
+
+    if LidlRouletteDB.settings.areFlightGamesEnabled == nil then
+        LidlRouletteDB.settings.areFlightGamesEnabled = true
+    end
 end
 
 EnsureSavedSettings()
@@ -39,6 +43,8 @@ local function GetPlayerFullName()
 
     return firstName
 end
+
+addonTable.GetPlayerFullName = GetPlayerFullName
 
 function addonTable:GetTaxSilver(playerLevel)
     playerLevel = playerLevel or UnitLevel("player") or 1
@@ -207,6 +213,7 @@ function addonTable:PrintHelp()
     -- print("|cff2674cc/lidl challenge <ID>|r - Zeigt eine bestimmte Challenge zum Testen an.")
     -- print("|cff2674cc/lidl challenges|r - Listet alle verfügbaren Challenges auf.")
     print("|cff2674cc/lidl steuer|r - Zeigt deine Steuern in Silber an.")
+    print("|cff2674cc/lidl flug|r - Öffnet die Flugspiele (am Boden zum Testen).")
 end
 
 SLASH_LEVELROULETTE1 = "/lidl"
@@ -238,6 +245,11 @@ SlashCmdList["LEVELROULETTE"] = function(message)
         for id, challenge in ipairs(addonTable.Challenges) do
             print("|cff2674cc" .. tostring(id) .. ".|r " .. challenge.title)
         end
+        return
+    end
+
+    if message == "flug" then
+        addonTable.FlightHubUi.ToggleTest()
         return
     end
 

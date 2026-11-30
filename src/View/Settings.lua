@@ -74,15 +74,37 @@ local function CreateEnableMusicChallengesCheckbox()
     SettingsUi.enableMusicChallengesCheckbox = checkbox
 end
 
+local function CreateEnableFlightGamesCheckbox()
+    local checkbox = CreateFrame("CheckButton", nil, SettingsUi.panel, "UICheckButtonTemplate")
+    checkbox:SetPoint("TOPLEFT", SettingsUi.panel, "TOPLEFT", 16, -188)
+    checkbox:SetChecked(LidlRouletteDB.settings.areFlightGamesEnabled)
+
+    local label = checkbox:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint("LEFT", checkbox, "RIGHT", 4, 0)
+    label:SetText("Minispiele beim Fliegen anbieten")
+
+    checkbox:SetScript("OnClick", function(self)
+        local isChecked = self:GetChecked()
+        LidlRouletteDB.settings.areFlightGamesEnabled = isChecked
+        print("|cff2674cc[L|cffff0000i|rDL Roulette]|r Flugspiele " .. (isChecked and "aktiviert" or "deaktiviert"))
+        addonTable.FlightHubUi.OnSettingChanged()
+    end)
+
+    table.insert(SettingsUi.panel.checkboxes, checkbox)
+    SettingsUi.enableFlightGamesCheckbox = checkbox
+end
+
 CreatePanelHeading()
 CreateEnableRouletteCheckbox()
 CreateEnableClankerChallengesCheckbox()
 CreateEnableMusicChallengesCheckbox()
+CreateEnableFlightGamesCheckbox()
 
 SettingsUi.panel:SetScript("OnShow", function()
     SettingsUi.enableRouletteCheckbox:SetChecked(LidlRouletteDB.settings.isRouletteEnabled)
     SettingsUi.enableClankerChallengesCheckbox:SetChecked(LidlRouletteDB.settings.areClankerChallengesEnabled)
     SettingsUi.enableMusicChallengesCheckbox:SetChecked(LidlRouletteDB.settings.areMusicChallengesEnabled)
+    SettingsUi.enableFlightGamesCheckbox:SetChecked(LidlRouletteDB.settings.areFlightGamesEnabled)
 end)
 
 local settingsCategory
