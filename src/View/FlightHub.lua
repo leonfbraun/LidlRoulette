@@ -2,6 +2,7 @@ local addonName, addonTable = ...
 
 -- Minispiele tragen sich hier selbst ein:
 -- { id, title, description, modes = { { id, title }, ... },
+--   accent (optional, { r, g, b } für Karte und Buttons), monogram (optional, Buchstabe der Kachel),
 --   scoreLabel (Spalte der Bestenliste, Standard "PUNKTE"), secondaryLabel (optionale zweite Spalte),
 --   module = { Create(parent), Start(modeId), Pause(), Stop(reason), IsPaused() } }
 addonTable.FlightGames = addonTable.FlightGames or {}
@@ -13,18 +14,23 @@ local FRAME_WIDTH = 372
 local MINIMIZED_WIDTH = 250
 local TITLE_HEIGHT = 30
 local BODY_HEIGHT = 466
-local ENTRY_HEIGHT = 84
-local ENTRY_SPACING = 6
-local MENU_LIST_TOP = 54
-local MENU_LIST_BOTTOM = 28
-local MENU_SCROLL_STEP = 45
+local CARD_WIDTH = FRAME_WIDTH - 32
+local ENTRY_HEIGHT = 88
+local ENTRY_SPACING = 8
+local MENU_LIST_TOP = 78
+local MENU_LIST_BOTTOM = 14
+local MENU_SCROLL_STEP = 48
 local MODE_BUTTON_WIDTH = 102
+local LEADERBOARD_BUTTON_WIDTH = 96
 local LEADERBOARD_ROWS = 15
 local LEADERBOARD_ROW_HEIGHT = 20
+local TILE_SIZE = 32
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local FONT = "Fonts\\FRIZQT__.TTF"
 local CLICK_SOUND = SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
+local ACCENT = { 0.25, 0.58, 1 }
+local LIDL_RED = { 1, 0.15, 0.15 }
 
 local frame
 local titleText
@@ -71,6 +77,148 @@ local function FormatNumber(value)
     local text = tostring(math.floor(value))
     local formatted = text:reverse():gsub("(%d%d%d)", "%1."):reverse()
     return (formatted:gsub("^%.", ""))
+end
+
+-- ---------------------------------------------------------------------------
+-- Gestaltungs-Helfer
+-- ---------------------------------------------------------------------------
+
+local function Scale(color, factor)
+    return { color[1] * factor, color[2] * factor, color[3] * factor }
+end
+
+local function Lighten(color, amount)
+    return {
+        color[1] + (1 - color[1]) * amount,
+        color[2] + (1 - color[2]) * amount,
+        color[3] + (1 - color[3]) * amount,
+    }
+end
+
+-- HORIZONTAL: from = links, to = rechts. VERTICAL: from = unten, to = oben.
+local function ApplyGradient(texture, orientation, from, fromAlpha, to, toAlpha)
+    texture:SetColorTexture(1, 1, 1, 1)
+    texture:SetGradient(orientation,
+        CreateColor(from[1], from[2], from[3], fromAlpha),
+        CreateColor(to[1], to[2], to[3], toAlpha))
+end
+
+-- 1-Pixel-Rahmen aus vier Texturen; gibt eine Funktion zum Umfärben zurück.
+local function CreateBorder(owner)
+    local edges = {}
+    local function Edge(pointA, pointB, horizontal)
+        local edge = owner:CreateTexture(nil, "BORDER")
+        edge:SetPoint(pointA)
+        edge:SetPoint(pointB)
+        if horizontal then
+            edge:SetHeight(1)
+        else
+            edge:SetWidth(1)
+        end
+        table.insert(edges, edge)
+    end
+    Edge("TOPLEFT", "TOPRIGHT", true)
+    Edge("BOTTOMLEFT", "BOTTOMRIGHT", true)
+    Edge("TOPLEFT", "BOTTOMLEFT", false)
+    Edge("TOPRIGHT", "BOTTOMRIGHT", false)
+
+    return function(red, green, blue, alpha)
+        for _, edge in ipairs(edges) do
+            edge:SetColorTexture(red, green, blue, alpha)
+        end
+    end
+end
+
+local function AddShine(owner, strength)
+    local shine = owner:CreateTexture(nil, "ARTWORK")
+    shine:SetPoint("TOPLEFT", owner, "TOPLEFT", 1, -1)
+    shine:SetPoint("TOPRIGHT", owner, "TOPRIGHT", -1, -1)
+    shine:SetHeight(math.max(1, owner:GetHeight() / 2))
+    ApplyGradient(shine, "VERTICAL", { 1, 1, 1 }, 0, { 1, 1, 1 }, strength)
+    return shine
+end
+
+-- Flache Buttons: "solid" für Hauptaktionen, "ghost" für Nebenaktionen.
+-- Ein deaktivierter Button gilt als ausgewählt (z. B. der aktive Reiter der Bestenliste).
+local function UpdateFlatButton(button)
+    local red, green, blue = button.accent[1], button.accent[2], button.accent[3]
+    local selected = not button:IsEnabled()
+    local hovered = button.hovered and not selected
+
+    if selected then
+        button.background:SetColorTexture(red * 0.3, green * 0.3, blue * 0.3, 0.95)
+        button.setBorder(red * 0.8, green * 0.8, blue * 0.8, 0.8)
+        button.label:SetTextColor(1, 1, 1)
+    elseif button.style == "ghost" then
+        if hovered then
+            button.background:SetColorTexture(1, 1, 1, 0.07)
+            button.setBorder(1, 1, 1, 0.28)
+            button.label:SetTextColor(0.95, 0.96, 1)
+        else
+            button.background:SetColorTexture(1, 1, 1, 0.03)
+            button.setBorder(1, 1, 1, 0.12)
+            button.label:SetTextColor(0.7, 0.74, 0.82)
+        end
+    elseif hovered then
+        button.background:SetColorTexture(red * 0.32, green * 0.32, blue * 0.32, 0.95)
+        button.setBorder(red * 0.75, green * 0.75, blue * 0.75, 0.75)
+        button.label:SetTextColor(1, 1, 1)
+    else
+        button.background:SetColorTexture(red * 0.18, green * 0.18, blue * 0.18, 0.95)
+        button.setBorder(red * 0.55, green * 0.55, blue * 0.55, 0.55)
+        button.label:SetTextColor(0.88, 0.9, 0.95)
+    end
+end
+
+local function CreateFlatButton(parent, width, height, style, accent)
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(width, height)
+    button.style = style or "solid"
+    button.accent = accent or ACCENT
+
+    button.background = button:CreateTexture(nil, "BACKGROUND")
+    button.background:SetAllPoints()
+    button.setBorder = CreateBorder(button)
+    AddShine(button, button.style == "solid" and 0.05 or 0.03)
+
+    button.label = button:CreateFontString(nil, "OVERLAY")
+    button.label:SetFont(FONT, 11, "")
+    button.label:SetPoint("CENTER", button, "CENTER", 0, 0)
+    button.label:SetShadowOffset(1, -1)
+    button.label:SetShadowColor(0, 0, 0, 0.7)
+    button:SetFontString(button.label)
+
+    button:SetScript("OnEnter", function(self)
+        self.hovered = true
+        UpdateFlatButton(self)
+    end)
+    button:SetScript("OnLeave", function(self)
+        self.hovered = false
+        self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
+        UpdateFlatButton(self)
+    end)
+    button:SetScript("OnMouseDown", function(self)
+        if self:IsEnabled() then
+            self.label:SetPoint("CENTER", self, "CENTER", 1, -1)
+        end
+    end)
+    button:SetScript("OnMouseUp", function(self)
+        self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
+    end)
+    button:SetScript("OnEnable", UpdateFlatButton)
+    button:SetScript("OnDisable", UpdateFlatButton)
+
+    UpdateFlatButton(button)
+    return button
+end
+
+local function SetButtonAccent(button, accent)
+    button.accent = accent or ACCENT
+    UpdateFlatButton(button)
+end
+
+local function FirstLetter(text)
+    return text:match("^[%z\1-\127\194-\244][\128-\191]*") or "?"
 end
 
 -- Oben links verankert, damit das Fenster beim Minimieren nach oben zusammenklappt.
@@ -149,6 +297,7 @@ local function RefreshLeaderboard()
         if mode then
             tab:SetText(mode.title)
             tab:SetEnabled(mode.id ~= leaderboardModeId)
+            SetButtonAccent(tab, leaderboardGame.accent)
         end
     end
 
@@ -206,8 +355,7 @@ local function CreateLeaderboard()
     leaderboardSubheading:SetTextColor(0.75, 0.78, 0.85)
 
     for index = 1, 3 do
-        local tab = CreateFrame("Button", nil, leaderboardPanel, "UIPanelButtonTemplate")
-        tab:SetSize(MODE_BUTTON_WIDTH, 22)
+        local tab = CreateFlatButton(leaderboardPanel, MODE_BUTTON_WIDTH, 22, "ghost")
         tab:SetPoint("TOPLEFT", leaderboardPanel, "TOPLEFT", 16 + (index - 1) * (MODE_BUTTON_WIDTH + 6), -58)
         tab:SetScript("OnClick", function()
             leaderboardModeId = leaderboardGame.modes[index].id
@@ -225,7 +373,7 @@ local function CreateLeaderboard()
     end
 
     local header = CreateFrame("Frame", nil, leaderboardPanel)
-    header:SetSize(FRAME_WIDTH - 32, 16)
+    header:SetSize(CARD_WIDTH, 16)
     header:SetPoint("TOPLEFT", leaderboardPanel, "TOPLEFT", 16, -92)
     local headers = {}
     for index, column in ipairs({ { "#", "LEFT", 4, "LEFT" }, { "NAME", "LEFT", 34, "LEFT" },
@@ -238,9 +386,15 @@ local function CreateLeaderboard()
     leaderboardSecondaryHeader = headers[3]
     leaderboardScoreHeader = headers[4]
 
+    local headerLine = header:CreateTexture(nil, "ARTWORK")
+    headerLine:SetHeight(1)
+    headerLine:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, 0)
+    headerLine:SetPoint("TOPRIGHT", header, "BOTTOMRIGHT", 0, 0)
+    ApplyGradient(headerLine, "HORIZONTAL", ACCENT, 0.6, ACCENT, 0.05)
+
     for index = 1, LEADERBOARD_ROWS do
         local row = CreateFrame("Frame", nil, leaderboardPanel)
-        row:SetSize(FRAME_WIDTH - 32, LEADERBOARD_ROW_HEIGHT)
+        row:SetSize(CARD_WIDTH, LEADERBOARD_ROW_HEIGHT)
         row:SetPoint("TOPLEFT", leaderboardPanel, "TOPLEFT", 16, -110 - (index - 1) * LEADERBOARD_ROW_HEIGHT)
 
         local stripe = row:CreateTexture(nil, "BACKGROUND")
@@ -249,7 +403,7 @@ local function CreateLeaderboard()
 
         row.highlight = row:CreateTexture(nil, "BORDER")
         row.highlight:SetAllPoints()
-        row.highlight:SetColorTexture(1, 0.82, 0.2, 0.12)
+        ApplyGradient(row.highlight, "HORIZONTAL", { 1, 0.82, 0.2 }, 0.2, { 1, 0.82, 0.2 }, 0.04)
 
         row.rank = Column(row, 11, "LEFT", 4, "LEFT")
         row.rank:SetTextColor(0.7, 0.72, 0.78)
@@ -267,8 +421,7 @@ local function CreateLeaderboard()
     leaderboardEmptyText:SetTextColor(0.6, 0.64, 0.72)
     leaderboardEmptyText:SetText("Noch keine Einträge. Spiel eine Runde!")
 
-    local refreshButton = CreateFrame("Button", nil, leaderboardPanel, "UIPanelButtonTemplate")
-    refreshButton:SetSize(130, 22)
+    local refreshButton = CreateFlatButton(leaderboardPanel, 130, 22, "solid")
     refreshButton:SetPoint("BOTTOM", leaderboardPanel, "BOTTOM", 0, 14)
     refreshButton:SetText("Aktualisieren")
     refreshButton:SetScript("OnClick", function()
@@ -291,7 +444,14 @@ local function RefreshMenu()
     for _, entry in ipairs(menuEntries) do
         for index, mode in ipairs(entry.game.modes) do
             local best = addonTable.Leaderboard.GetPersonalBest(entry.game.id, mode.id)
-            entry.records[index]:SetText(best > 0 and ("Rekord: " .. FormatNumber(best)) or "Noch kein Rekord")
+            local record = entry.records[index]
+            if best > 0 then
+                record:SetText("Rekord: " .. FormatNumber(best))
+                record:SetTextColor(1, 0.82, 0.2)
+            else
+                record:SetText("Noch kein Rekord")
+                record:SetTextColor(0.48, 0.52, 0.6)
+            end
         end
     end
 end
@@ -341,66 +501,133 @@ local function ShowLeaderboard(game, modeId)
 end
 
 local function CreateMenuEntry(game, index, list)
-    local entry = CreateFrame("Frame", nil, list, "BackdropTemplate")
-    entry:SetSize(FRAME_WIDTH - 32, ENTRY_HEIGHT)
-    entry:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -(index - 1) * (ENTRY_HEIGHT + ENTRY_SPACING))
-    entry:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-    entry:SetBackdropColor(0.08, 0.1, 0.16, 0.92)
-    entry:SetBackdropBorderColor(0.15, 0.45, 0.8, 0.8)
+    local accent = game.accent or ACCENT
 
-    local title = CreateText(entry, 15)
-    title:SetPoint("TOPLEFT", entry, "TOPLEFT", 12, -8)
+    local card = CreateFrame("Frame", nil, list)
+    card:SetSize(CARD_WIDTH, ENTRY_HEIGHT)
+    card:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -(index - 1) * (ENTRY_HEIGHT + ENTRY_SPACING))
+    card:EnableMouse(true)
+
+    local background = card:CreateTexture(nil, "BACKGROUND", nil, -8)
+    background:SetAllPoints()
+    background:SetColorTexture(0.05, 0.058, 0.085, 0.95)
+
+    local glow = card:CreateTexture(nil, "BACKGROUND", nil, -7)
+    glow:SetAllPoints()
+    ApplyGradient(glow, "HORIZONTAL", accent, 1, accent, 0)
+
+    local setBorder = CreateBorder(card)
+
+    local bar = card:CreateTexture(nil, "ARTWORK")
+    bar:SetWidth(2)
+    bar:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+    bar:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
+    bar:SetColorTexture(accent[1] * 0.8, accent[2] * 0.8, accent[3] * 0.8, 0.9)
+
+    -- Spielsymbol: Kachel mit Anfangsbuchstaben, neben Titel und Beschreibung.
+    local tile = CreateFrame("Frame", nil, card)
+    tile:SetSize(TILE_SIZE, TILE_SIZE)
+    tile:SetPoint("TOPLEFT", card, "TOPLEFT", 14, -10)
+    local tileBackground = tile:CreateTexture(nil, "BACKGROUND")
+    tileBackground:SetAllPoints()
+    ApplyGradient(tileBackground, "VERTICAL", Scale(accent, 0.18), 1, Scale(accent, 0.38), 1)
+    CreateBorder(tile)(accent[1] * 0.7, accent[2] * 0.7, accent[3] * 0.7, 0.7)
+    local letter = CreateText(tile, 16)
+    letter:SetPoint("CENTER", tile, "CENTER", 1, 0)
+    letter:SetTextColor(Lighten(accent, 0.55)[1], Lighten(accent, 0.55)[2], Lighten(accent, 0.55)[3])
+    letter:SetText(game.monogram or FirstLetter(game.title))
+
+    local title = CreateText(card, 14)
+    title:SetPoint("TOPLEFT", tile, "TOPRIGHT", 10, -1)
     title:SetText(game.title)
 
-    local description = CreateText(entry, 11)
+    local description = CreateText(card, 11)
     description:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
-    description:SetWidth(FRAME_WIDTH - 56)
+    description:SetWidth(CARD_WIDTH - TILE_SIZE - 38)
     description:SetJustifyH("LEFT")
     description:SetWordWrap(false)
-    description:SetTextColor(0.75, 0.78, 0.85)
+    description:SetTextColor(0.62, 0.66, 0.74)
     description:SetText(game.description)
 
-    local records = {}
+    local entry = { game = game, records = {} }
+
+    -- Hover ohne OnUpdate: Karte und ihre Buttons prüfen beim Betreten/Verlassen, ob die Maus noch drauf ist.
+    local function UpdateHover()
+        local hovered = card:IsMouseOver()
+        if hovered == entry.hovered then
+            return
+        end
+        entry.hovered = hovered
+        glow:SetAlpha(hovered and 0.12 or 0.05)
+        if hovered then
+            setBorder(accent[1], accent[2], accent[3], 0.35)
+        else
+            setBorder(1, 1, 1, 0.07)
+        end
+    end
+    card:SetScript("OnEnter", UpdateHover)
+    card:SetScript("OnLeave", UpdateHover)
+
+    local function AddButton(button)
+        button:HookScript("OnEnter", UpdateHover)
+        button:HookScript("OnLeave", UpdateHover)
+        return button
+    end
+
     for modeIndex, mode in ipairs(game.modes) do
-        local button = CreateFrame("Button", nil, entry, "UIPanelButtonTemplate")
-        button:SetSize(MODE_BUTTON_WIDTH, 22)
-        button:SetPoint("BOTTOMLEFT", entry, "BOTTOMLEFT", 10 + (modeIndex - 1) * (MODE_BUTTON_WIDTH + 6), 18)
+        local button = AddButton(CreateFlatButton(card, MODE_BUTTON_WIDTH, 22, "solid", accent))
+        button:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 14 + (modeIndex - 1) * (MODE_BUTTON_WIDTH + 6), 18)
         button:SetText(mode.title)
         button:SetScript("OnClick", function()
             PlaySound(CLICK_SOUND)
             StartGame(game, mode.id)
         end)
 
-        local record = CreateText(entry, 10)
+        local record = CreateText(card, 10)
         record:SetPoint("TOP", button, "BOTTOM", 0, -3)
-        record:SetTextColor(1, 0.82, 0.2)
-        records[modeIndex] = record
+        entry.records[modeIndex] = record
     end
 
-    local leaderboardButton = CreateFrame("Button", nil, entry, "UIPanelButtonTemplate")
-    leaderboardButton:SetSize(MODE_BUTTON_WIDTH, 22)
-    leaderboardButton:SetPoint("BOTTOMRIGHT", entry, "BOTTOMRIGHT", -10, 18)
+    local leaderboardButton = AddButton(CreateFlatButton(card, LEADERBOARD_BUTTON_WIDTH, 22, "ghost"))
+    leaderboardButton:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -12, 18)
     leaderboardButton:SetText("Bestenliste")
     leaderboardButton:SetScript("OnClick", function()
         PlaySound(CLICK_SOUND)
         ShowLeaderboard(game)
     end)
 
-    table.insert(menuEntries, { game = game, records = records })
+    entry.hovered = true
+    card:SetScript("OnShow", UpdateHover)
+    UpdateHover()
+    table.insert(menuEntries, entry)
 end
 
 local function CreateMenu()
     menuPanel = CreateFrame("Frame", nil, body)
     menuPanel:SetAllPoints()
 
-    local heading = CreateText(menuPanel, 16)
-    heading:SetPoint("TOP", menuPanel, "TOP", 0, -16)
+    local games = addonTable.FlightGames
+
+    -- Kopfbereich
+    local eyebrow = CreateText(menuPanel, 9)
+    eyebrow:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 18, -14)
+    eyebrow:SetTextColor(0.45, 0.6, 0.85)
+    eyebrow:SetText("BORDUNTERHALTUNG")
+
+    local heading = CreateText(menuPanel, 19)
+    heading:SetPoint("TOPLEFT", eyebrow, "BOTTOMLEFT", 0, -4)
     heading:SetText("Langer Flug?")
 
     local subheading = CreateText(menuPanel, 11)
-    subheading:SetPoint("TOP", heading, "BOTTOM", 0, -6)
-    subheading:SetTextColor(0.75, 0.78, 0.85)
+    subheading:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -4)
+    subheading:SetTextColor(0.62, 0.66, 0.74)
     subheading:SetText("Vertreib dir die Zeit mit einem Minispiel.")
+
+    local separator = menuPanel:CreateTexture(nil, "ARTWORK")
+    separator:SetHeight(1)
+    separator:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 16, -(MENU_LIST_TOP - 9))
+    separator:SetPoint("TOPRIGHT", menuPanel, "TOPRIGHT", -16, -(MENU_LIST_TOP - 9))
+    ApplyGradient(separator, "HORIZONTAL", ACCENT, 0.35, ACCENT, 0)
 
     -- Die Spieleliste scrollt mit dem Mausrad, sobald sie nicht mehr ins Fenster passt.
     local viewport = CreateFrame("Frame", nil, menuPanel)
@@ -411,10 +638,9 @@ local function CreateMenu()
     end
 
     local list = CreateFrame("Frame", nil, viewport)
-    list:SetSize(FRAME_WIDTH - 32, 1)
+    list:SetSize(CARD_WIDTH, 1)
     list:SetPoint("TOPLEFT", viewport, "TOPLEFT", 0, 0)
 
-    local games = addonTable.FlightGames
     for index, game in ipairs(games) do
         CreateMenuEntry(game, index, list)
     end
@@ -424,25 +650,25 @@ local function CreateMenu()
     local maxScroll = math.max(0, contentHeight - viewportHeight)
     local scroll = 0
 
-    local track, thumb
+    local thumb
     if maxScroll > 0 then
-        track = menuPanel:CreateTexture(nil, "ARTWORK")
-        track:SetWidth(3)
-        track:SetPoint("TOPRIGHT", viewport, "TOPRIGHT", 10, 0)
-        track:SetPoint("BOTTOMRIGHT", viewport, "BOTTOMRIGHT", 10, 0)
-        track:SetColorTexture(1, 1, 1, 0.1)
+        local track = menuPanel:CreateTexture(nil, "ARTWORK")
+        track:SetWidth(2)
+        track:SetPoint("TOPRIGHT", viewport, "TOPRIGHT", 9, 0)
+        track:SetPoint("BOTTOMRIGHT", viewport, "BOTTOMRIGHT", 9, 0)
+        track:SetColorTexture(1, 1, 1, 0.06)
 
         thumb = menuPanel:CreateTexture(nil, "OVERLAY")
-        thumb:SetWidth(3)
+        thumb:SetWidth(2)
         thumb:SetHeight(viewportHeight * viewportHeight / contentHeight)
-        thumb:SetColorTexture(0.3, 0.6, 1, 0.8)
+        thumb:SetColorTexture(ACCENT[1] * 0.8, ACCENT[2] * 0.8, ACCENT[3] * 0.8, 0.7)
     end
 
     local function ApplyScroll()
         list:SetPoint("TOPLEFT", viewport, "TOPLEFT", 0, scroll)
         if thumb then
             local travel = viewportHeight - thumb:GetHeight()
-            thumb:SetPoint("TOPRIGHT", viewport, "TOPRIGHT", 10, -travel * scroll / maxScroll)
+            thumb:SetPoint("TOPRIGHT", viewport, "TOPRIGHT", 9, -travel * scroll / maxScroll)
         end
     end
 
@@ -452,12 +678,6 @@ local function CreateMenu()
         ApplyScroll()
     end)
     ApplyScroll()
-
-    local footer = CreateText(menuPanel, 10)
-    footer:SetPoint("BOTTOM", menuPanel, "BOTTOM", 0, 10)
-    footer:SetWidth(FRAME_WIDTH - 32)
-    footer:SetTextColor(0.55, 0.58, 0.65)
-    footer:SetText("Bei der Landung wird ein laufendes Spiel beendet.")
 end
 
 local function Initialize()
@@ -472,15 +692,22 @@ local function Initialize()
     frame:EnableMouse(true)
     local scale = math.min(1, (UIParent:GetHeight() - 40) / (TITLE_HEIGHT + BODY_HEIGHT))
     frame:SetScale(math.max(0.5, scale))
-    frame:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 2 })
-    frame:SetBackdropColor(0.03, 0.035, 0.06, 0.94)
-    frame:SetBackdropBorderColor(0.0, 0.33, 0.66, 1)
+    frame:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    frame:SetBackdropColor(0.022, 0.026, 0.045, 0.96)
+    frame:SetBackdropBorderColor(0.18, 0.42, 0.78, 0.95)
     RestorePosition()
 
+    -- Leichter Farbverlauf von oben, damit das Fenster nicht flach wirkt.
+    local ambient = frame:CreateTexture(nil, "BACKGROUND", nil, 7)
+    ambient:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    ambient:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+    ambient:SetHeight(220)
+    ApplyGradient(ambient, "VERTICAL", { 0.04, 0.07, 0.14 }, 0, { 0.05, 0.1, 0.2 }, 0.5)
+
     local titleBar = CreateFrame("Frame", nil, frame)
-    titleBar:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-    titleBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
-    titleBar:SetHeight(TITLE_HEIGHT)
+    titleBar:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    titleBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+    titleBar:SetHeight(TITLE_HEIGHT - 1)
     titleBar:EnableMouse(true)
     titleBar:RegisterForDrag("LeftButton")
     titleBar:SetScript("OnDragStart", function()
@@ -493,17 +720,36 @@ local function Initialize()
 
     local titleBackground = titleBar:CreateTexture(nil, "BACKGROUND")
     titleBackground:SetAllPoints()
-    titleBackground:SetColorTexture(0.0, 0.2, 0.42, 0.95)
+    ApplyGradient(titleBackground, "HORIZONTAL", { 0.05, 0.18, 0.38 }, 0.95, { 0.03, 0.05, 0.1 }, 0.95)
 
-    minimizeButton = CreateFrame("Button", nil, titleBar, "UIPanelButtonTemplate")
-    minimizeButton:SetSize(24, 20)
+    local titleLine = titleBar:CreateTexture(nil, "ARTWORK")
+    titleLine:SetHeight(1)
+    titleLine:SetPoint("BOTTOMLEFT", titleBar, "BOTTOMLEFT", 0, 0)
+    titleLine:SetPoint("BOTTOMRIGHT", titleBar, "BOTTOMRIGHT", 0, 0)
+    ApplyGradient(titleLine, "HORIZONTAL", { 0.25, 0.5, 0.85 }, 0.7, LIDL_RED, 0.25)
+
+    local logo = CreateFrame("Frame", nil, titleBar)
+    logo:SetSize(18, 18)
+    logo:SetPoint("LEFT", titleBar, "LEFT", 7, 0)
+    local logoBackground = logo:CreateTexture(nil, "BACKGROUND")
+    logoBackground:SetAllPoints()
+    ApplyGradient(logoBackground, "VERTICAL", { 0.06, 0.2, 0.45 }, 1, { 0.15, 0.4, 0.75 }, 1)
+    CreateBorder(logo)(0.45, 0.65, 0.95, 0.7)
+    local logoDot = logo:CreateTexture(nil, "OVERLAY")
+    logoDot:SetSize(4, 4)
+    logoDot:SetPoint("TOPRIGHT", logo, "TOPRIGHT", -2, -2)
+    logoDot:SetColorTexture(LIDL_RED[1], LIDL_RED[2], LIDL_RED[3], 1)
+    local logoLetter = CreateText(logo, 12)
+    logoLetter:SetPoint("CENTER", logo, "CENTER", 0, 0)
+    logoLetter:SetText("L")
+
+    minimizeButton = CreateFlatButton(titleBar, 22, 18, "ghost")
     minimizeButton:SetPoint("RIGHT", titleBar, "RIGHT", -6, 0)
     minimizeButton:SetScript("OnClick", function()
         FlightHubUi.SetMinimized(not IsMinimized())
     end)
 
-    menuButton = CreateFrame("Button", nil, titleBar, "UIPanelButtonTemplate")
-    menuButton:SetSize(56, 20)
+    menuButton = CreateFlatButton(titleBar, 56, 18, "ghost")
     menuButton:SetPoint("RIGHT", minimizeButton, "LEFT", -4, 0)
     menuButton:SetText("Menü")
     menuButton:SetScript("OnClick", function()
@@ -512,7 +758,7 @@ local function Initialize()
     end)
 
     titleText = CreateText(titleBar, 12)
-    titleText:SetPoint("LEFT", titleBar, "LEFT", 10, 0)
+    titleText:SetPoint("LEFT", logo, "RIGHT", 7, 0)
     titleText:SetPoint("RIGHT", minimizeButton, "LEFT", -6, 0)
     titleText:SetJustifyH("LEFT")
     titleText:SetWordWrap(false)

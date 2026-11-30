@@ -1669,7 +1669,8 @@ end
 table.insert(addonTable.FlightGames, {
     id = GAME_ID,
     title = "Edelstein-Rausch",
-    description = "Tausche Steine, bilde Dreierreihen, lös Kombos aus.",
+    description = "Steine tauschen, Dreierreihen bilden.",
+    accent = { 0.28, 0.75, 0.7 },
     modes = {
         { id = "moves", title = "30 Züge" },
         { id = "time", title = "2 Minuten" },

@@ -994,7 +994,8 @@ end
 table.insert(addonTable.FlightGames, {
     id = GAME_ID,
     title = "Tetris",
-    description = "Blöcke stapeln, volle Reihen abräumen.",
+    description = "Blöcke stapeln, Reihen abräumen.",
+    accent = { 0.55, 0.42, 0.9 },
     modes = {
         { id = "normal", title = "Normal" },
         { id = "speed", title = "Speed (2 Min)" },

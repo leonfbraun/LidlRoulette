@@ -1339,7 +1339,8 @@ end
 table.insert(addonTable.FlightGames, {
     id = GAME_ID,
     title = "Gnome-Jump",
-    description = "Spring als Gnom so hoch du kannst!",
+    description = "Von Plattform zu Plattform nach oben.",
+    accent = { 0.42, 0.75, 0.4 },
     modes = {
         { id = "normal", title = "Spielen" },
     },

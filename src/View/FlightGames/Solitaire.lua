@@ -953,7 +953,8 @@ end
 table.insert(addonTable.FlightGames, {
     id = GAME_ID,
     title = "Solitär",
-    description = "Klassische Patience mit der Maus. Alles ablegen!",
+    description = "Klassische Patience.",
+    accent = { 0.85, 0.38, 0.42 },
     modes = {
         { id = "draw1", title = "Zieh 1" },
         { id = "draw3", title = "Zieh 3" },

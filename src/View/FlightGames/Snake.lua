@@ -596,7 +596,8 @@ end
 table.insert(addonTable.FlightGames, {
     id = GAME_ID,
     title = "Snake",
-    description = "Äpfel fressen, länger werden, nicht crashen.",
+    description = "Fressen, wachsen, nicht crashen.",
+    accent = { 0.9, 0.58, 0.28 },
     modes = {
         { id = "classic", title = "Klassisch" },
         { id = "wrap", title = "Ohne Wände" },
