@@ -1,8 +1,8 @@
 local addonName, addonTable = ...
 
--- Blockfall: Fallende Vierer-Blöcke stapeln und volle Reihen abräumen.
-local Blockfall = {}
-addonTable.BlockfallGame = Blockfall
+-- Tetris: Fallende Vierer-Blöcke stapeln und volle Reihen abräumen.
+local Tetris = {}
+addonTable.TetrisGame = Tetris
 
 -- Spielfeld
 local COLS = 10
@@ -21,10 +21,10 @@ local CLEAR_SECONDS = 0.22
 local LINES_PER_LEVEL = 10
 local LINE_POINTS = { 100, 300, 500, 800 }
 local MAX_FRAME_SECONDS = 0.1
-local GAME_ID = "blockfall"
+local GAME_ID = "tetris"
 local SPEED_MODE_SECONDS = 120
 local TIME_WARNING_SECONDS = 10
-local TICK_SOUND = SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
+local Sounds = addonTable.FlightSounds
 
 -- Layout
 local CELL = 22
@@ -35,8 +35,6 @@ local WHITE = "Interface\\Buttons\\WHITE8X8"
 local FONT = "Fonts\\FRIZQT__.TTF"
 local EMPTY_COLOR = { 0.07, 0.08, 0.11, 0.92 }
 local GHOST_ALPHA = 0.22
-local CLEAR_SOUND = "Interface\\AddOns\\LidlRoulette\\src\\Media\\Sounds\\OSU\\OsuHitSound.ogg"
-local FOUR_LINES_SOUND = 888
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 
 -- Zellen in einer quadratischen Box (x nach rechts, y nach unten), Grundstellung.
@@ -315,6 +313,7 @@ local function HoldPiece()
         holdKey = key
         SpawnNext()
     end
+    Sounds.Play("hold")
     holdUsed = true
     statsDirty = true
 end
@@ -339,14 +338,19 @@ local function FinishClear()
 
     score = score + LINE_POINTS[math.min(cleared, 4)] * level
     lines = lines + cleared
+    local previousLevel = level
     level = 1 + math.floor(lines / LINES_PER_LEVEL)
     statsDirty = true
     boardDirty = true
 
-    if cleared >= 4 then
-        PlaySound(FOUR_LINES_SOUND)
+    if level > previousLevel then
+        Sounds.Play("levelUp")
+    elseif cleared >= 4 then
+        Sounds.Play("tetris")
+    elseif cleared >= 2 then
+        Sounds.Play("multiClear")
     else
-        PlaySoundFile(CLEAR_SOUND, "SFX")
+        Sounds.Play("hit")
     end
 
     SpawnNext()
@@ -400,6 +404,7 @@ local function HardDrop()
     current.y = current.y + dropped
     score = score + dropped * 2
     statsDirty = true
+    Sounds.Play("hardDrop")
     LockPiece()
 end
 
@@ -612,7 +617,7 @@ local function UpdateTimeText()
     if mode == "speed" and seconds <= TIME_WARNING_SECONDS then
         timeValue:SetTextColor(1, 0.3, 0.3)
         if seconds > 0 and state == "running" then
-            PlaySound(TICK_SOUND)
+            Sounds.Play("countdown")
         end
     else
         timeValue:SetTextColor(1, 1, 1)
@@ -658,9 +663,9 @@ end
 local function HandleAction(action, key)
     if action == "pause" then
         if state == "running" then
-            Blockfall.Pause()
+            Tetris.Pause()
         else
-            Blockfall.Resume()
+            Tetris.Resume()
         end
         return
     end
@@ -679,10 +684,10 @@ local function HandleAction(action, key)
             statsDirty = true
             gravityTimer = 0
         end
-    elseif action == "cw" then
-        TryRotate(1)
-    elseif action == "ccw" then
-        TryRotate(-1)
+    elseif action == "cw" or action == "ccw" then
+        if TryRotate(action == "cw" and 1 or -1) then
+            Sounds.Play("rotate")
+        end
     elseif action == "hard" then
         HardDrop()
     elseif action == "hold" then
@@ -841,7 +846,7 @@ local function CreateSidePanel(boardFrame)
         "|cffffffffP|r Pause")
 end
 
-function Blockfall.Create(parent)
+function Tetris.Create(parent)
     root = CreateFrame("Frame", nil, parent)
     root:SetAllPoints()
 
@@ -883,7 +888,7 @@ end
 -- Schnittstelle für das Flugspiele-Menü
 -- ---------------------------------------------------------------------------
 
-local function FinishRound(title)
+local function FinishRound(title, endSound)
     state = "over"
     current = nil
     clearingRows = nil
@@ -892,26 +897,26 @@ local function FinishRound(title)
     ClearHeldKeys()
 
     local isRecord = SaveResult()
+    Sounds.Play(isRecord and "record" or endSound)
     local text = "Punkte: " .. FormatNumber(score) .. "\nReihen: " .. lines
     if isRecord then
         text = text .. "\n\n|cffffd100Neuer Rekord!|r"
     end
     ShowOverlay(title, text, "Nochmal", function()
-        Blockfall.Start(mode)
+        Tetris.Start(mode)
     end)
     RefreshKeyboard()
 end
 
 GameOver = function()
-    FinishRound("GAME OVER")
+    FinishRound("GAME OVER", "gameOver")
 end
 
 TimeUp = function()
-    PlaySound(FOUR_LINES_SOUND)
-    FinishRound("ZEIT UM!")
+    FinishRound("ZEIT UM!", "timeUp")
 end
 
-function Blockfall.Start(modeId)
+function Tetris.Start(modeId)
     mode = modeId == "speed" and "speed" or "normal"
     roundSeconds = 0
     shownSeconds = nil
@@ -927,36 +932,39 @@ function Blockfall.Start(modeId)
 
     state = "running"
     overlay:Hide()
+    Sounds.Play("start")
     SpawnNext()
     boardDirty = true
     statsDirty = true
     RefreshKeyboard()
 end
 
-function Blockfall.Pause()
+function Tetris.Pause()
     if state ~= "running" then
         return
     end
     state = "paused"
     ClearHeldKeys()
+    Sounds.Play("pause")
     ShowOverlay("PAUSE", "Drücke P oder klicke auf Weiter.", "Weiter", function()
-        Blockfall.Resume()
+        Tetris.Resume()
     end)
 end
 
-function Blockfall.Resume()
+function Tetris.Resume()
     if state ~= "paused" then
         return
     end
     state = "running"
     overlay:Hide()
+    Sounds.Play("resume")
 end
 
-function Blockfall.IsPaused()
+function Tetris.IsPaused()
     return state == "paused"
 end
 
-function Blockfall.Stop(reason)
+function Tetris.Stop(reason)
     local wasPlaying = state == "running" or state == "paused"
     if wasPlaying and mode == "speed" then
         -- Speed-Runden zählen nur vollständig gespielt, sonst wären sie nicht vergleichbar.
@@ -966,7 +974,7 @@ function Blockfall.Stop(reason)
     elseif wasPlaying then
         local isRecord = SaveResult()
         if reason == "flightEnded" and score > 0 then
-            print(PREFIX .. "Gelandet! Blockfall beendet mit " .. FormatNumber(score) .. " Punkten (" .. lines ..
+            print(PREFIX .. "Gelandet! Tetris beendet mit " .. FormatNumber(score) .. " Punkten (" .. lines ..
                 " Reihen)" .. (isRecord and " - neuer Rekord!" or "."))
         end
     end
@@ -985,7 +993,7 @@ end
 
 table.insert(addonTable.FlightGames, {
     id = GAME_ID,
-    title = "Blockfall",
+    title = "Tetris",
     description = "Blöcke stapeln, volle Reihen abräumen.",
     modes = {
         { id = "normal", title = "Normal" },
@@ -993,5 +1001,5 @@ table.insert(addonTable.FlightGames, {
     },
     scoreLabel = "PUNKTE",
     secondaryLabel = "REIHEN",
-    module = Blockfall,
+    module = Tetris,
 })

@@ -26,7 +26,8 @@ src/View/PopupChallenge.lua
 src/View/Timer.lua
 src/Controller/Leaderboard.lua
 src/View/FlightHub.lua
-src/View/FlightGames/Blockfall.lua
+src/View/FlightGames/FlightSounds.lua
+src/View/FlightGames/Tetris.lua
 src/View/FlightGames/GnomeJump.lua
 src/View/FlightGames/Snake.lua
 src/View/FlightGames/Solitaire.lua

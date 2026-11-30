@@ -55,8 +55,7 @@ local FLASH_SECONDS = 0.7
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local CIRCLE_MASK = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
 local FONT = "Fonts\\FRIZQT__.TTF"
-local SPRING_SOUND = "Interface\\AddOns\\LidlRoulette\\src\\Media\\Sounds\\OSU\\OsuHitSound.ogg"
-local RECORD_SOUND = 888
+local Sounds = addonTable.FlightSounds
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 local GOLD = { 1, 0.82, 0.2 }
 
@@ -364,7 +363,7 @@ local function LandOn(platform)
         player.vy = SPRING_SPEED
         platform.springUsed = true
         boostTimer = BOOST_FLAME_SECONDS
-        PlaySoundFile(SPRING_SOUND, "SFX")
+        Sounds.Play("spring")
         Burst(platform.x + platform.springOffset, platform.y + 14, 16, SPARK_COLORS,
             math.pi * 0.2, math.pi * 0.8, 120, 260, 0.6, 3, 500, true)
     else
@@ -376,6 +375,7 @@ local function LandOn(platform)
     if platform.kind == "vanish" then
         platform.alive = false
         platform.fading = true
+        Sounds.Play("platformVanish")
         Burst(platform.x, platform.y - PLATFORM_HEIGHT / 2, 12, PUFF_COLORS,
             0, math.pi * 2, 30, 110, 0.5, 5, 0)
     end
@@ -409,7 +409,7 @@ local function UpdateProgressEffects()
         recordCelebrated = true
         lastMilestone = math.floor(score / MILESTONE_METERS)
         ShowPopup("NEUER REKORD!", GOLD)
-        PlaySound(RECORD_SOUND)
+        Sounds.Play("record")
         Burst(player.x, player.y + GNOME_HEIGHT, 36, CONFETTI_COLORS, 0, math.pi * 2, 80, 240, 1.3, 4, 250)
         return
     end
@@ -418,6 +418,7 @@ local function UpdateProgressEffects()
     if milestone > lastMilestone then
         lastMilestone = milestone
         ShowPopup(FormatNumber(milestone * MILESTONE_METERS) .. " m", { 1, 1, 1 })
+        Sounds.Play("chime")
     end
 end
 
@@ -455,6 +456,7 @@ local function UpdateGame(elapsed)
                     platform.broken = true
                     platform.fallSpeed = 0
                     platform.breakAge = 0
+                    Sounds.Play("platformBreak")
                     Burst(platform.x, platform.y - PLATFORM_HEIGHT / 2, 10, WOOD_COLORS,
                         math.pi * 0.1, math.pi * 0.9, 60, 160, 0.7, 3, 700)
                 else
@@ -1244,7 +1246,9 @@ FinishRound = function()
 
     local isRecord = SaveResult()
     if isRecord and not recordCelebrated then
-        PlaySound(RECORD_SOUND)
+        Sounds.Play("record")
+    else
+        Sounds.Play("gameOver")
     end
     local text = "Höhe: |cffffffff" .. FormatNumber(score) .. " m|r\n" ..
         "|cffaab4c8Rekord: " .. FormatNumber(math.max(GetHighscore(), score)) .. " m|r"
@@ -1284,6 +1288,7 @@ function GnomeJump.Start()
 
     state = "running"
     overlay:Hide()
+    Sounds.Play("start")
     RefreshKeyboard()
 end
 
@@ -1293,6 +1298,7 @@ function GnomeJump.Pause()
     end
     state = "paused"
     ClearHeldKeys()
+    Sounds.Play("pause")
     ShowOverlay("PAUSE", "Drücke P oder klicke auf Weiter.", "Weiter", function()
         GnomeJump.Resume()
     end)
@@ -1304,6 +1310,7 @@ function GnomeJump.Resume()
     end
     state = "running"
     overlay:Hide()
+    Sounds.Play("resume")
 end
 
 function GnomeJump.IsPaused()

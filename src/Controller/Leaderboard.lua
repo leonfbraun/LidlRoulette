@@ -38,6 +38,75 @@ C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
 -- Speicher
 -- ---------------------------------------------------------------------------
 
+-- Umbenannte Spiele (alte ID -> neue ID). Gespeicherte Rekorde werden übernommen und
+-- Einträge von Gildenmitgliedern mit älterer Addon-Version umgeschrieben.
+local RENAMED_GAMES = {
+    blockfall = "tetris",
+}
+
+local migrated = false
+
+local function MigrateBoardId(boardId)
+    local gameId, modeId = boardId:match("^([^:]+):(.+)$")
+    local newGameId = gameId and RENAMED_GAMES[gameId]
+    if newGameId then
+        return newGameId .. ":" .. modeId
+    end
+    return boardId
+end
+
+local function KeepBetter(current, candidate)
+    if type(current) ~= "table" then
+        return candidate
+    end
+    if type(candidate) ~= "table" then
+        return current
+    end
+    return (candidate.score or 0) > (current.score or 0) and candidate or current
+end
+
+local function GetRenamedBoardIds(boards)
+    local renamed = {}
+    for boardId in pairs(boards) do
+        if type(boardId) == "string" and MigrateBoardId(boardId) ~= boardId then
+            table.insert(renamed, boardId)
+        end
+    end
+    return renamed
+end
+
+local function MigrateStore(store)
+    -- Allererste Blockfall-Version speicherte nur einen Highscore ohne Modi.
+    local legacy = store.blockfall
+    if type(legacy) == "table" and (legacy.highscore or 0) > 0 then
+        store.records["blockfall:normal"] = KeepBetter(store.records["blockfall:normal"],
+            { score = legacy.highscore, lines = 0, t = time() })
+    end
+    store.blockfall = nil
+
+    for _, oldId in ipairs(GetRenamedBoardIds(store.records)) do
+        local newId = MigrateBoardId(oldId)
+        store.records[newId] = KeepBetter(store.records[newId], store.records[oldId])
+        store.records[oldId] = nil
+    end
+
+    for _, boards in pairs(store.guildBoards) do
+        if type(boards) == "table" then
+            for _, oldId in ipairs(GetRenamedBoardIds(boards)) do
+                local newId = MigrateBoardId(oldId)
+                local target = type(boards[newId]) == "table" and boards[newId] or {}
+                if type(boards[oldId]) == "table" then
+                    for owner, entry in pairs(boards[oldId]) do
+                        target[owner] = KeepBetter(target[owner], entry)
+                    end
+                end
+                boards[newId] = target
+                boards[oldId] = nil
+            end
+        end
+    end
+end
+
 local function GetStore()
     if type(LidlRouletteDB.flightGames) ~= "table" then
         LidlRouletteDB.flightGames = {}
@@ -53,13 +122,9 @@ local function GetStore()
         store.boardVersion = BOARD_VERSION
     end
 
-    -- Rekord aus der ersten Blockfall-Version (noch ohne Modi) übernehmen.
-    local legacy = store.blockfall
-    if type(legacy) == "table" then
-        if (legacy.highscore or 0) > 0 and not store.records["blockfall:normal"] then
-            store.records["blockfall:normal"] = { score = legacy.highscore, lines = 0, t = time() }
-        end
-        store.blockfall = nil
+    if not migrated then
+        migrated = true
+        MigrateStore(store)
     end
 
     return store
@@ -236,6 +301,7 @@ local function OnEntries(payload)
         local score, lines, t = tonumber(scoreText), tonumber(linesText), tonumber(timeText)
         if boardId and boardId:match("^%w+:%w+$") and owner and owner ~= "" and owner ~= me
             and score and score > 0 and score % 1 == 0 and lines and lines >= 0 and t then
+            boardId = MigrateBoardId(boardId)
             if answerPending then
                 heardWhileWaiting[boardId .. "," .. owner .. "," .. score] = true
             end

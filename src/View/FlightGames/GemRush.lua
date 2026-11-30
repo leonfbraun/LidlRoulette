@@ -62,8 +62,7 @@ local MESSAGE_POP_SECONDS = 0.15
 -- Darstellung
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local FONT = "Fonts\\FRIZQT__.TTF"
-local MATCH_SOUND = "Interface\\AddOns\\LidlRoulette\\src\\Media\\Sounds\\OSU\\OsuHitSound.ogg"
-local SPECIAL_SOUND = 888
+local Sounds = addonTable.FlightSounds
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 
 local GEM_COLORS = {
@@ -696,7 +695,7 @@ end
 
 -- Räumt die markierten Felder ab. Getroffene Spezialsteine lösen dabei ihre Wirkung aus,
 -- was wieder weitere Spezialsteine treffen kann.
-local function ClearCells(toClear, protected)
+local function ClearCells(toClear, protected, sound)
     local queue = {}
     for key in pairs(toClear) do
         table.insert(queue, key)
@@ -768,10 +767,14 @@ local function ClearCells(toClear, protected)
         SpawnPopup("+" .. FormatNumber(points), sumX / cleared, sumY / cleared)
     end
 
-    if triggeredSpecial then
-        PlaySound(SPECIAL_SOUND)
+    if sound then
+        Sounds.Play(sound)
+    elseif triggeredSpecial then
+        Sounds.Play("specialTriggered")
+    elseif cascade >= 3 then
+        Sounds.Play("multiClear")
     else
-        PlaySoundFile(MATCH_SOUND, "SFX")
+        Sounds.Play("hit")
     end
     if cascade >= 2 then
         ShowMessage("Kombo x" .. cascade .. "!")
@@ -858,6 +861,9 @@ local function ResolveRuns(runs)
         gem.popIn = POP_IN_SECONDS
         ApplyGemLook(gem)
     end
+    if #creations > 0 then
+        Sounds.Play("specialCreated")
+    end
 end
 
 local function IsLine(gem)
@@ -943,7 +949,7 @@ local function ResolveSpecialCombo(a, b)
         ShowMessage("Mega-Bombe!")
     end
 
-    ClearCells(toClear, {})
+    ClearCells(toClear, {}, "superCombo")
 end
 
 -- Prisma getauscht: räumt alle Steine der Farbe des anderen Steins ab (zwei Prismen: alles).
@@ -973,7 +979,7 @@ local function ResolvePrismSwap(a, b)
             end
         end
     end
-    ClearCells(toClear, {})
+    ClearCells(toClear, {}, "superCombo")
 end
 
 local function ApplyGravity()
@@ -1057,6 +1063,7 @@ local function EndTurn()
         ShuffleBoard()
         hintMove = FindPossibleMove()
         ShowMessage("Neu gemischt!")
+        Sounds.Play("shuffle")
     end
     idleTimer = 0
     phase = "input"
@@ -1113,6 +1120,7 @@ local function OnSwapFinished()
     else
         SwapGems(a, b)
         phase = "swapback"
+        Sounds.Play("swapFail")
     end
 end
 
@@ -1298,6 +1306,9 @@ local function RenderHud(elapsed)
             limitText:SetText("Zeit: " .. FormatTime(limit))
         end
         local warning = (mode == "moves" and limit <= 5) or (mode == "time" and limit <= 10)
+        if warning and limit > 0 and state == "running" then
+            Sounds.Play("countdown")
+        end
         limitText:SetTextColor(1, warning and 0.35 or 1, warning and 0.35 or 1)
     end
 end
@@ -1356,6 +1367,7 @@ local function OnBoardMouseUp(button)
         selected = nil
     else
         selected = { current.col, current.row }
+        Sounds.Play("select")
     end
 end
 
@@ -1534,6 +1546,7 @@ FinishRound = function(title)
     displayedScore = score
 
     local isRecord = SaveResult()
+    Sounds.Play(isRecord and "record" or (mode == "time" and "timeUp" or "roundEnd"))
     local text = "Punkte: " .. FormatNumber(score) .. "\nBeste Kombo: x" .. math.max(1, bestCascade)
     if isRecord then
         text = text .. "\n\n|cffffd100Neuer Rekord!|r"
@@ -1612,6 +1625,7 @@ function GemRush.Start(modeId)
     state = "running"
     phase = "fall"
     overlay:Hide()
+    Sounds.Play("start")
 end
 
 function GemRush.Pause()
@@ -1620,6 +1634,7 @@ function GemRush.Pause()
     end
     state = "paused"
     press = nil
+    Sounds.Play("pause")
     ShowOverlay("PAUSE", "Die Zeit ist angehalten.", "Weiter", function()
         GemRush.Resume()
     end)
@@ -1631,6 +1646,7 @@ function GemRush.Resume()
     end
     state = "running"
     overlay:Hide()
+    Sounds.Play("resume")
 end
 
 function GemRush.IsPaused()

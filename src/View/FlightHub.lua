@@ -598,6 +598,12 @@ function FlightHubUi.OnFlightEnded()
     if testMode then
         return
     end
+    if activeGame then
+        -- Ein laufendes Spiel wird beim Landen nicht abgebrochen. Das Fenster bleibt offen
+        -- und verhält sich ab jetzt wie ein Testfenster, das der Spieler selbst schließt.
+        testMode = true
+        return
+    end
     FlightHubUi.Close("flightEnded")
 end
 
@@ -621,6 +627,10 @@ function FlightHubUi.ToggleTest()
     end
 
     if FlightHubUi.IsShown() then
+        if GetHubSettings().minimized then
+            FlightHubUi.SetMinimized(false)
+            return
+        end
         FlightHubUi.Close("closed")
     else
         FlightHubUi.Open(true)

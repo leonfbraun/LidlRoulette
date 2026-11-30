@@ -36,8 +36,7 @@ local BODY_END_COLOR = { 0.12, 0.42, 0.2 }
 local APPLE_COLOR = { 0.92, 0.18, 0.2 }
 local COIN_COLOR = { 1.0, 0.82, 0.15 }
 local DEAD_COLOR = { 1.0, 0.25, 0.25 }
-local EAT_SOUND = "Interface\\AddOns\\LidlRoulette\\src\\Media\\Sounds\\OSU\\OsuHitSound.ogg"
-local COIN_SOUND = 888
+local Sounds = addonTable.FlightSounds
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 
 local DIRECTIONS = {
@@ -189,7 +188,7 @@ local function Step()
         applesEaten = applesEaten + 1
         score = score + APPLE_POINTS
         stepSeconds = math.max(MIN_STEP_SECONDS, START_STEP_SECONDS - applesEaten * STEP_SPEEDUP)
-        PlaySoundFile(EAT_SOUND, "SFX")
+        Sounds.Play("hit")
 
         apple = RandomFreeCell()
         if not apple then
@@ -199,13 +198,14 @@ local function Step()
         if applesEaten % COIN_EVERY_APPLES == 0 and not coin then
             coin = RandomFreeCell()
             coinTimer = COIN_SECONDS
+            Sounds.Play("chime")
         end
     end
 
     if coin and newHead == coin then
         score = score + COIN_POINTS
         coin = nil
-        PlaySound(COIN_SOUND)
+        Sounds.Play("coin")
     end
 
     dirty = true
@@ -377,6 +377,7 @@ local function OnKeyDown(key)
         end
         waitingForInput = false
         stepTimer = stepSeconds
+        Sounds.Play("start")
         if action ~= direction then
             table.insert(turnQueue, action)
         end
@@ -501,6 +502,11 @@ FinishRound = function(title)
     wipe(heldKeys)
 
     local isRecord = SaveResult()
+    if isRecord then
+        Sounds.Play("record")
+    else
+        Sounds.Play(dead and "gameOver" or "win")
+    end
     local text = "Punkte: " .. FormatNumber(score) .. "\nLänge: " .. #body
     if isRecord then
         text = text .. "\n\n|cffffd100Neuer Rekord!|r"
@@ -548,6 +554,7 @@ function Snake.Pause()
     end
     state = "paused"
     wipe(heldKeys)
+    Sounds.Play("pause")
     ShowOverlay("PAUSE", "Drücke P oder klicke auf Weiter.", "Weiter", function()
         Snake.Resume()
     end)
@@ -560,6 +567,7 @@ function Snake.Resume()
     state = "running"
     overlay:Hide()
     dirty = true
+    Sounds.Play("resume")
 end
 
 function Snake.IsPaused()

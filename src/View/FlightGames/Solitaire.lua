@@ -46,8 +46,7 @@ local BACK_TRIM_COLOR = { 1.0, 0.84, 0.0 }
 local RED = { 0.85, 0.1, 0.12 }
 local BLACK = { 0.1, 0.1, 0.12 }
 local RANK_NAMES = { "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "B", "D", "K" }
-local WIN_SOUND = 888
-local PLACE_SOUND = SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
+local Sounds = addonTable.FlightSounds
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 
 -- Farben: 1 Herz, 2 Karo (rot), 3 Pik, 4 Kreuz (schwarz). Die WoW-Schriften enthalten die
@@ -254,13 +253,22 @@ local function MoveCards(fromPile, index, toPile)
     end
 
     local newTop = TopCard(fromPile)
+    local flipped = false
     if fromPile.kind == "tableau" and newTop and not newTop.faceUp then
         newTop.faceUp = true
+        flipped = true
         AddScore(POINTS_TURN_OVER)
     end
 
     moved = true
-    PlaySound(PLACE_SOUND)
+    if toPile.kind == "foundation" then
+        Sounds.Play("cardFoundation")
+    else
+        Sounds.Play("cardPlace")
+    end
+    if flipped then
+        Sounds.Play("cardFlip")
+    end
     CheckFinished()
 end
 
@@ -317,7 +325,9 @@ local function DrawFromStock()
             table.insert(stock.cards, card)
         end
         AddScore(-RECYCLE_PENALTY[mode])
+        Sounds.Play("deckRecycle")
     else
+        Sounds.Play("cardDraw")
         local count = mode == "draw3" and 3 or 1
         for _ = 1, math.min(count, #stock.cards) do
             local card = table.remove(stock.cards)
@@ -327,7 +337,6 @@ local function DrawFromStock()
         end
     end
     moved = true
-    PlaySound(PLACE_SOUND)
     CheckFinished()
 end
 
@@ -829,7 +838,7 @@ CheckFinished = function()
         end
         AddScore(bonus)
         local isRecord = SaveResult()
-        PlaySound(WIN_SOUND)
+        Sounds.Play(isRecord and "record" or "win")
 
         local text = "Zeit: " .. FormatTime(seconds) .. "\nZeitbonus: " .. FormatNumber(bonus) ..
             "\nPunkte: " .. FormatNumber(score)
@@ -893,6 +902,7 @@ function Solitaire.Start(modeId)
 
     state = "running"
     overlay:Hide()
+    Sounds.Play("shuffle")
     timeText:SetText(FormatTime(0))
     Layout()
     UpdateHud()
@@ -904,6 +914,7 @@ function Solitaire.Pause()
     end
     CancelDrag()
     state = "paused"
+    Sounds.Play("pause")
     ShowOverlay("PAUSE", "Die Zeit ist angehalten.", "Weiter", function()
         Solitaire.Resume()
     end)
@@ -915,6 +926,7 @@ function Solitaire.Resume()
     end
     state = "running"
     overlay:Hide()
+    Sounds.Play("resume")
 end
 
 function Solitaire.IsPaused()
