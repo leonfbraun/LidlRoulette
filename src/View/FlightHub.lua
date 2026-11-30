@@ -15,6 +15,9 @@ local TITLE_HEIGHT = 30
 local BODY_HEIGHT = 466
 local ENTRY_HEIGHT = 84
 local ENTRY_SPACING = 6
+local MENU_LIST_TOP = 54
+local MENU_LIST_BOTTOM = 28
+local MENU_SCROLL_STEP = 45
 local MODE_BUTTON_WIDTH = 102
 local LEADERBOARD_ROWS = 15
 local LEADERBOARD_ROW_HEIGHT = 20
@@ -337,10 +340,10 @@ local function ShowLeaderboard(game, modeId)
     ShowView("leaderboard")
 end
 
-local function CreateMenuEntry(game, index)
-    local entry = CreateFrame("Frame", nil, menuPanel, "BackdropTemplate")
+local function CreateMenuEntry(game, index, list)
+    local entry = CreateFrame("Frame", nil, list, "BackdropTemplate")
     entry:SetSize(FRAME_WIDTH - 32, ENTRY_HEIGHT)
-    entry:SetPoint("TOP", menuPanel, "TOP", 0, -54 - (index - 1) * (ENTRY_HEIGHT + ENTRY_SPACING))
+    entry:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -(index - 1) * (ENTRY_HEIGHT + ENTRY_SPACING))
     entry:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
     entry:SetBackdropColor(0.08, 0.1, 0.16, 0.92)
     entry:SetBackdropBorderColor(0.15, 0.45, 0.8, 0.8)
@@ -399,9 +402,56 @@ local function CreateMenu()
     subheading:SetTextColor(0.75, 0.78, 0.85)
     subheading:SetText("Vertreib dir die Zeit mit einem Minispiel.")
 
-    for index, game in ipairs(addonTable.FlightGames) do
-        CreateMenuEntry(game, index)
+    -- Die Spieleliste scrollt mit dem Mausrad, sobald sie nicht mehr ins Fenster passt.
+    local viewport = CreateFrame("Frame", nil, menuPanel)
+    viewport:SetPoint("TOPLEFT", menuPanel, "TOPLEFT", 16, -MENU_LIST_TOP)
+    viewport:SetPoint("BOTTOMRIGHT", menuPanel, "BOTTOMRIGHT", -16, MENU_LIST_BOTTOM)
+    if viewport.SetClipsChildren then
+        viewport:SetClipsChildren(true)
     end
+
+    local list = CreateFrame("Frame", nil, viewport)
+    list:SetSize(FRAME_WIDTH - 32, 1)
+    list:SetPoint("TOPLEFT", viewport, "TOPLEFT", 0, 0)
+
+    local games = addonTable.FlightGames
+    for index, game in ipairs(games) do
+        CreateMenuEntry(game, index, list)
+    end
+
+    local viewportHeight = BODY_HEIGHT - MENU_LIST_TOP - MENU_LIST_BOTTOM
+    local contentHeight = #games * ENTRY_HEIGHT + math.max(0, #games - 1) * ENTRY_SPACING
+    local maxScroll = math.max(0, contentHeight - viewportHeight)
+    local scroll = 0
+
+    local track, thumb
+    if maxScroll > 0 then
+        track = menuPanel:CreateTexture(nil, "ARTWORK")
+        track:SetWidth(3)
+        track:SetPoint("TOPRIGHT", viewport, "TOPRIGHT", 10, 0)
+        track:SetPoint("BOTTOMRIGHT", viewport, "BOTTOMRIGHT", 10, 0)
+        track:SetColorTexture(1, 1, 1, 0.1)
+
+        thumb = menuPanel:CreateTexture(nil, "OVERLAY")
+        thumb:SetWidth(3)
+        thumb:SetHeight(viewportHeight * viewportHeight / contentHeight)
+        thumb:SetColorTexture(0.3, 0.6, 1, 0.8)
+    end
+
+    local function ApplyScroll()
+        list:SetPoint("TOPLEFT", viewport, "TOPLEFT", 0, scroll)
+        if thumb then
+            local travel = viewportHeight - thumb:GetHeight()
+            thumb:SetPoint("TOPRIGHT", viewport, "TOPRIGHT", 10, -travel * scroll / maxScroll)
+        end
+    end
+
+    viewport:EnableMouseWheel(true)
+    viewport:SetScript("OnMouseWheel", function(_, delta)
+        scroll = math.max(0, math.min(maxScroll, scroll - delta * MENU_SCROLL_STEP))
+        ApplyScroll()
+    end)
+    ApplyScroll()
 
     local footer = CreateText(menuPanel, 10)
     footer:SetPoint("BOTTOM", menuPanel, "BOTTOM", 0, 10)

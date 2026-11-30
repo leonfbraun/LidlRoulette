@@ -30,4 +30,5 @@ src/View/FlightGames/Blockfall.lua
 src/View/FlightGames/GnomeJump.lua
 src/View/FlightGames/Snake.lua
 src/View/FlightGames/Solitaire.lua
+src/View/FlightGames/GemRush.lua
 src/Controller/Flight.lua
