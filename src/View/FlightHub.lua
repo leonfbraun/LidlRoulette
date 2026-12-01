@@ -256,9 +256,11 @@ local function CreateOrnament(parent, width, size)
     lineRight:SetPoint("LEFT", ornament, "CENTER", gap, 0)
     lineRight:SetPoint("RIGHT", ornament, "RIGHT", 0, 0)
 
-    function ornament.SetColor(color)
-        for _, texture in ipairs(diamonds) do
-            texture:SetColorTexture(color[1], color[2], color[3], color[4])
+    -- centerColor (optional) färbt nur die mittlere Raute, z. B. in der Wachsfarbe des Spiels.
+    function ornament.SetColor(color, centerColor)
+        for index, texture in ipairs(diamonds) do
+            local tint = (index == 1 and centerColor) or color
+            texture:SetColorTexture(tint[1], tint[2], tint[3], tint[4])
         end
         ApplyGradient(lineLeft, "HORIZONTAL", RGBA(color, 0), color)
         ApplyGradient(lineRight, "HORIZONTAL", color, RGBA(color, 0))
@@ -406,21 +408,42 @@ local function PhoneButton(style, state, accent)
     return Scale(accent, 0.56), NONE, { 1, 1, 1 }
 end
 
--- Schriftrolle: Hauptaktionen sind gestempeltes Siegelwachs, Nebenaktionen eingeprägte Felder.
--- Die Akzentfarbe des Spiels bleibt ungenutzt, damit das Pergament einheitlich wirkt.
-local function ScrollButton(style, state, _)
+-- Siegelwachs je Spiel: die Akzentfarbe wird mit Braun gemischt und abgedunkelt, damit sie
+-- erdig bleibt und das Pergament nicht bunt wirkt. Ohne eigene Farbe gibt es klassisches Rot.
+local WAX_RED = { 0.46, 0.11, 0.07, 1 }
+local WAX_BASE = { 0.42, 0.18, 0.08 }
+
+local function WaxColor(accent)
+    if not accent or accent == ACCENT then
+        return WAX_RED
+    end
+    return {
+        (accent[1] * 0.55 + WAX_BASE[1] * 0.45) * 0.78,
+        (accent[2] * 0.55 + WAX_BASE[2] * 0.45) * 0.78,
+        (accent[3] * 0.55 + WAX_BASE[3] * 0.45) * 0.78,
+        1,
+    }
+end
+
+-- Schriftrolle: Hauptaktionen sind gestempeltes Siegelwachs in der Farbe des Spiels,
+-- Nebenaktionen eingeprägte Felder.
+local function ScrollButton(style, state, accent)
+    local wax = WaxColor(accent)
+    local parchment = { 0.97, 0.89, 0.73 }
     if state == "selected" then
-        return { 0.36, 0.22, 0.1, 0.92 }, { 0.22, 0.12, 0.05, 1 }, { 0.97, 0.9, 0.74 }, { 0.72, 0.56, 0.3, 0.6 }
+        return Scale(wax, 0.85, 0.95), Scale(wax, 0.5), parchment, RGBA(Lighten(wax, 0.4), 0.6)
     elseif style == "ghost" then
         if state == "hover" then
             return { 0.45, 0.3, 0.12, 0.2 }, { 0.33, 0.19, 0.07, 0.85 }, { 0.22, 0.11, 0.04 }, { 0.33, 0.19, 0.07, 0.4 }
         end
         return { 0.45, 0.3, 0.12, 0.08 }, { 0.33, 0.19, 0.07, 0.5 }, { 0.32, 0.2, 0.09 }, { 0.33, 0.19, 0.07, 0.18 }
     elseif state == "hover" then
-        return { 0.58, 0.15, 0.1, 0.96 }, { 0.26, 0.05, 0.03, 1 }, { 1, 0.93, 0.78 }, { 0.92, 0.5, 0.35, 0.65 }
+        return RGBA(Lighten(wax, 0.12), 0.96), Scale(wax, 0.5), { 1, 0.94, 0.8 }, RGBA(Lighten(wax, 0.45), 0.65)
     end
-    return { 0.46, 0.11, 0.07, 0.94 }, { 0.26, 0.05, 0.03, 1 }, { 0.97, 0.88, 0.72 }, { 0.78, 0.34, 0.22, 0.5 }
+    return RGBA(wax, 0.94), Scale(wax, 0.55), parchment, RGBA(Lighten(wax, 0.35), 0.5)
 end
+
+local ROMAN = { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII" }
 
 -- Texte, die ein Theme umformulieren darf.
 local DEFAULT_STRINGS = {
@@ -458,6 +481,7 @@ local THEMES = {
         card = {
             bg = { 0.45, 0.3, 0.12, 0.04 }, hoverBg = { 0.45, 0.3, 0.12, 0.1 }, radius = 0,
             hoverBorder = { 0.35, 0.2, 0.08, 0.3 }, tile = "seal", underline = { 0.45, 0.27, 0.1, 0.45 },
+            ribbon = true, numerals = true,
         },
         button = ScrollButton,
         buttonRadius = 0,
@@ -1035,6 +1059,31 @@ local function CreateMenuEntry(game, index, list)
     description:SetWordWrap(false)
     description:SetText(game.description)
 
+    -- Schriftrolle: Lesezeichen-Band in der Wachsfarbe des Spiels, oben an der Karte eingehängt,
+    -- mit spitzem Ende. Beim Hover hängt es ein Stück weiter heraus.
+    local wax = WaxColor(game.accent)
+    local ribbon = CreateFrame("Frame", nil, card)
+    ribbon:SetSize(9, 18)
+    ribbon:SetPoint("TOPRIGHT", card, "TOPRIGHT", -22, 0)
+    local ribbonBody = ribbon:CreateTexture(nil, "ARTWORK")
+    ribbonBody:SetAllPoints()
+    ApplyGradient(ribbonBody, "HORIZONTAL", RGBA(Lighten(wax, 0.1), 1), Scale(wax, 0.75))
+    local ribbonFold = ribbon:CreateTexture(nil, "ARTWORK", nil, 1)
+    ribbonFold:SetHeight(2)
+    ribbonFold:SetPoint("TOPLEFT", ribbon, "TOPLEFT", 0, 0)
+    ribbonFold:SetPoint("TOPRIGHT", ribbon, "TOPRIGHT", 0, 0)
+    ribbonFold:SetColorTexture(wax[1] * 0.55, wax[2] * 0.55, wax[3] * 0.55, 1)
+    local ribbonTip = ribbon:CreateTexture(nil, "ARTWORK")
+    ribbonTip:SetSize(6.4, 6.4)
+    ribbonTip:SetPoint("CENTER", ribbon, "BOTTOM", 0, 0)
+    ribbonTip:SetRotation(DIAMOND)
+    ribbonTip:SetColorTexture(wax[1] * 0.88, wax[2] * 0.88, wax[3] * 0.88, 1)
+
+    -- Römische Kapitelnummer neben dem Band
+    local numeral = CreateText(card, 12, "heading", "header")
+    numeral:SetPoint("TOPRIGHT", ribbon, "TOPLEFT", -8, -9)
+    numeral:SetText(ROMAN[index] or tostring(index))
+
     local entry = { game = game, records = {} }
 
     local function ApplyHoverStyle()
@@ -1048,6 +1097,7 @@ local function CreateMenuEntry(game, index, list)
         end
         border = border or NONE
         setBorder(border[1], border[2], border[3], border[4])
+        ribbon:SetHeight(hovered and 25 or 18)
     end
 
     -- Karten gleiten beim Öffnen des Menüs nacheinander herein; das Symbol stempelt beim Hover.
@@ -1104,8 +1154,12 @@ local function CreateMenuEntry(game, index, list)
         bar:SetShown(style.bar == true)
         underline:SetShown(style.underline ~= nil)
         if style.underline then
-            underline.SetColor(style.underline)
+            underline.SetColor(style.underline, RGBA(wax, 0.8))
         end
+        ribbon:SetShown(style.ribbon == true)
+        numeral:SetShown(style.numerals == true)
+        -- Platz für Band und Kapitelnummer lassen
+        description:SetWidth(CARD_WIDTH - TILE_SIZE - (style.ribbon and 84 or 38))
 
         local tileStyle = style.tile
         tileGradient:SetShown(tileStyle == "modern")
@@ -1123,7 +1177,8 @@ local function CreateMenuEntry(game, index, list)
         elseif tileStyle == "seal" then
             setTileBorder(0, 0, 0, 0)
             tileSurface:SetRadius(TILE_SIZE / 2)
-            tileSurface:SetColor({ 0.4, 0.08, 0.05, 1 })
+            tileSurface:SetColor(Scale(wax, 0.8))
+            sealInner:SetColor(Lighten(wax, 0.1))
             SetColor(letter, { 0.98, 0.86, 0.66 })
         end
         ApplyHoverStyle()
