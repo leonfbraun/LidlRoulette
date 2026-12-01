@@ -424,14 +424,14 @@ end
 
 -- Texte, die ein Theme umformulieren darf.
 local DEFAULT_STRINGS = {
-    eyebrow = "BORDUNTERHALTUNG",
+    eyebrow = "KAUFLAND AIRLINES",
     heading = "Langer Flug?",
-    subheading = "Vertreib dir die Zeit mit einem Minispiel.",
+    subheading = "Genieße das Kaufland-Bordentertainment",
     leaderboard = "Bestenliste",
     record = "Rekord: ",
     noRecord = "Noch kein Rekord",
     refresh = "Aktualisieren",
-    empty = "Noch keine Einträge. Spiel eine Runde!",
+    empty = "Noch keine Einträge. Kaufland Kaufland",
     menu = "Menü",
 }
 
@@ -447,16 +447,6 @@ local THEMES = {
         titleAlign = "CENTER",
         window = { bg = NONE, border = NONE },
         titleBar = { line = { { 0.4, 0.24, 0.1, 0.7 }, { 0.4, 0.24, 0.1, 0 } }, logo = "seal" },
-        strings = {
-            eyebrow = "KAPITEL DER KURZWEIL",
-            subheading = "Wähle eine Zerstreuung für die lange Reise.",
-            leaderboard = "Ruhmeshalle",
-            record = "Bestmarke: ",
-            noRecord = "Noch unbeschrieben",
-            refresh = "Boten aussenden",
-            empty = "Die Chronik ist noch leer. Schreib Geschichte!",
-            menu = "Zurück",
-        },
         text = {
             primary = { 0.24, 0.14, 0.06 }, secondary = { 0.38, 0.26, 0.14 }, muted = { 0.5, 0.4, 0.27 },
             eyebrow = { 0.55, 0.15, 0.08 }, record = { 0.55, 0.15, 0.08 }, first = { 0.62, 0.45, 0.05 },
