@@ -15,6 +15,7 @@ local FIELD_HEIGHT = 446
 local FIELD_BORDER = 2
 local CARD_WIDTH = 44
 local CARD_HEIGHT = 62
+local CARD_RADIUS = 4
 local CARD_GAP = 5
 local MARGIN = (FIELD_WIDTH - 7 * CARD_WIDTH - 6 * CARD_GAP) / 2
 local TOP_Y = 8
@@ -25,6 +26,15 @@ local UP_OFFSET = 16            -- Abstand aufgedeckter Karten, wird bei langen 
 local MIN_UP_OFFSET = 9
 local WASTE_FAN_OFFSET = 13
 local DRAG_THRESHOLD = 4
+
+-- Animation
+local ANIM_SPEED = 16           -- exponentielles Nachziehen der Kartenposition
+local ANIM_MIN_SPEED = 260      -- Mindestgeschwindigkeit in Pixel/Sekunde, damit Karten sauber ankommen
+local DEAL_START_DELAY = 0.15
+local DEAL_STEP = 0.032
+local WIN_OVERLAY_DELAY = 0.7
+local FLY_LEVEL_BONUS = 150     -- fliegende Karten liegen über allen ruhenden
+local DRAG_LEVEL_BONUS = 250
 
 -- Wertung (angelehnt an die klassische Windows-Wertung)
 local POINTS_TO_FOUNDATION = 10
@@ -38,70 +48,47 @@ local AUTO_FINISH_STEP = 0.07
 
 -- Darstellung
 local WHITE = "Interface\\Buttons\\WHITE8X8"
+local CIRCLE = "Interface\\CHARACTERFRAME\\TempPortraitAlphaMask"
 local FONT = "Fonts\\FRIZQT__.TTF"
-local TABLE_COLOR = { 0.05, 0.32, 0.18 }
-local FACE_COLOR = { 0.97, 0.96, 0.92 }
-local BACK_COLOR = { 0.0, 0.3, 0.62 }
-local BACK_TRIM_COLOR = { 1.0, 0.84, 0.0 }
-local RED = { 0.85, 0.1, 0.12 }
-local BLACK = { 0.1, 0.1, 0.12 }
+local CARD_FONT = "Fonts\\ARIALN.TTF"
+local DIAMOND_ROTATION = math.pi / 4
+local SQRT2 = math.sqrt(2)
+
+local FELT_LIGHT = { 0.07, 0.40, 0.23 }
+local FELT_DARK = { 0.02, 0.20, 0.11 }
+local FRAME_BLUE = { 0.0, 0.33, 0.66 }
+local GOLD = { 1.0, 0.82, 0.25 }
+local CARD_EDGE = { 0.2, 0.2, 0.24, 1 }
+local FACE_COLOR = { 0.99, 0.98, 0.95, 1 }
+local COURT_FILL = { 0.98, 0.92, 0.76, 1 }
+local BACK_COLOR = { 0.06, 0.24, 0.52, 1 }
+local BACK_LIGHT = { 0.14, 0.42, 0.78 }
+local BACK_DARK = { 0.03, 0.14, 0.34 }
+local RED = { 0.82, 0.08, 0.12, 1 }
+local BLACK = { 0.1, 0.1, 0.13, 1 }
+local HOVER_GLOW = { 1, 1, 1, 0.55 }
+local TARGET_GLOW = { 1.0, 0.82, 0.2, 0.95 }
+local LABEL_COLOR = { 0.62, 0.72, 0.82 }
+
 local RANK_NAMES = { "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "B", "D", "K" }
 local Sounds = addonTable.FlightSounds
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 
--- Farben: 1 Herz, 2 Karo (rot), 3 Pik, 4 Kreuz (schwarz). Die WoW-Schriften enthalten die
--- Kartensymbole nicht sicher, daher werden sie als 7x7-Pixelgrafik gezeichnet.
-local SUIT_PATTERNS = {
-    {
-        ".XX.XX.",
-        "XXXXXXX",
-        "XXXXXXX",
-        "XXXXXXX",
-        ".XXXXX.",
-        "..XXX..",
-        "...X...",
-    },
-    {
-        "...X...",
-        "..XXX..",
-        ".XXXXX.",
-        "XXXXXXX",
-        ".XXXXX.",
-        "..XXX..",
-        "...X...",
-    },
-    {
-        "...X...",
-        "..XXX..",
-        ".XXXXX.",
-        "XXXXXXX",
-        "XXXXXXX",
-        "...X...",
-        "..XXX..",
-    },
-    {
-        "..XXX..",
-        "..XXX..",
-        "XXXXXXX",
-        "XXXXXXX",
-        "XX.X.XX",
-        "...X...",
-        "..XXX..",
-    },
-}
-
 -- Darstellung
 local root
 local field
-local scoreText
-local timeText
-local recordText
+local scoreValue
+local timeValue
+local recordValue
+local stockRing
 local stockLabel
 local overlay
+local overlayPanel
 local overlayTitle
 local overlayText
 local overlayButton
 local cards = {}                -- alle 52 Karten, jede mit fester Ansicht
+local highlights = {}           -- aktuell leuchtende Rahmen: hover / target
 
 -- Zustand
 local state = "idle"            -- idle | running | paused | over
@@ -116,9 +103,12 @@ local seconds = 0
 local shownSecond
 local moved = false             -- wurde in dieser Runde schon etwas gemacht?
 local drag
+local dealing = false
+local started = false           -- erst nach dem ersten Austeilen haben die Karten eine Position
 local autoFinishing = false
 local autoFinishTimer = 0
 local resultSaved = false
+local pendingOverlay
 
 -- ---------------------------------------------------------------------------
 -- Hilfsfunktionen
@@ -376,58 +366,264 @@ local function AutoFinishStep()
 end
 
 -- ---------------------------------------------------------------------------
--- Darstellung
+-- Zeichenbausteine
 -- ---------------------------------------------------------------------------
 
-local function CreateText(parent, size, flags)
+local function CreateText(parent, size, flags, font)
     local text = parent:CreateFontString(nil, "OVERLAY")
-    text:SetFont(FONT, size, flags or "")
+    text:SetFont(font or FONT, size, flags or "")
     text:SetTextColor(1, 1, 1)
     return text
 end
 
--- Zeichnet ein Kartensymbol als Pixelgrafik. Zusammenhängende Pixel einer Zeile werden zu
--- einer Textur zusammengefasst, damit es nicht zu viele werden.
-local function CreateSuitGlyph(parent, suit, pixel, x, y, color)
-    local textures = {}
-    for row, line in ipairs(SUIT_PATTERNS[suit]) do
-        local column = 1
-        while column <= #line do
-            if line:sub(column, column) == "X" then
-                local runEnd = column
-                while runEnd < #line and line:sub(runEnd + 1, runEnd + 1) == "X" do
-                    runEnd = runEnd + 1
+local function NewTexture(parent, layer, sublevel, color, path)
+    local texture = parent:CreateTexture(nil, layer, nil, sublevel)
+    texture:SetTexture(path or WHITE)
+    texture:SetVertexColor(color[1], color[2], color[3], color[4] or 1)
+    return texture
+end
+
+local function SetShownAll(parts, shown)
+    for _, part in ipairs(parts) do
+        part:SetShown(shown)
+    end
+end
+
+local function SetColorAll(parts, color)
+    for _, part in ipairs(parts) do
+        part:SetVertexColor(color[1], color[2], color[3], color[4] or 1)
+    end
+end
+
+local function AppendAll(list, parts)
+    for _, part in ipairs(parts) do
+        table.insert(list, part)
+    end
+end
+
+-- Fläche mit abgerundeten Ecken (Viertelkreise aus der Portrait-Maske). Die Teile überlappen
+-- nicht, damit auch halbtransparente Flächen gleichmäßig aussehen. Die Abstände left/top/right/bottom
+-- zählen nach innen; negative Werte vergrößern die Fläche über den Rahmen hinaus.
+local ROUND_CORNERS = {
+    { "TOPLEFT", 1, -1, 0, 0.5, 0, 0.5 },
+    { "TOPRIGHT", -1, -1, 0.5, 1, 0, 0.5 },
+    { "BOTTOMLEFT", 1, 1, 0, 0.5, 0.5, 1 },
+    { "BOTTOMRIGHT", -1, 1, 0.5, 1, 0.5, 1 },
+}
+
+local function CreateRounded(parent, layer, sublevel, radius, color, left, top, right, bottom)
+    left, top, right, bottom = left or 0, top or 0, right or 0, bottom or 0
+    local parts = {}
+
+    local center = NewTexture(parent, layer, sublevel, color)
+    center:SetPoint("TOPLEFT", parent, "TOPLEFT", left, -(top + radius))
+    center:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -right, bottom + radius)
+    table.insert(parts, center)
+
+    local upper = NewTexture(parent, layer, sublevel, color)
+    upper:SetPoint("TOPLEFT", parent, "TOPLEFT", left + radius, -top)
+    upper:SetPoint("BOTTOMRIGHT", parent, "TOPRIGHT", -(right + radius), -(top + radius))
+    table.insert(parts, upper)
+
+    local lower = NewTexture(parent, layer, sublevel, color)
+    lower:SetPoint("TOPLEFT", parent, "BOTTOMLEFT", left + radius, bottom + radius)
+    lower:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -(right + radius), bottom)
+    table.insert(parts, lower)
+
+    for _, corner in ipairs(ROUND_CORNERS) do
+        local texture = NewTexture(parent, layer, sublevel, color, CIRCLE)
+        texture:SetSize(radius, radius)
+        texture:SetTexCoord(corner[4], corner[5], corner[6], corner[7])
+        texture:SetPoint(corner[1], parent, corner[1],
+            corner[2] == 1 and left or -right,
+            corner[3] == 1 and bottom or -top)
+        table.insert(parts, texture)
+    end
+    return parts
+end
+
+local function Disc(parent, sublevel, color, x, y, diameter, list)
+    local texture = NewTexture(parent, "ARTWORK", sublevel, color, CIRCLE)
+    texture:SetSize(diameter, diameter)
+    texture:SetPoint("CENTER", parent, "TOPLEFT", x, -y)
+    table.insert(list, texture)
+    return texture
+end
+
+local function Diamond(parent, sublevel, color, x, y, side, list)
+    local texture = NewTexture(parent, "ARTWORK", sublevel, color)
+    texture:SetSize(side, side)
+    texture:SetRotation(DIAMOND_ROTATION)
+    texture:SetPoint("CENTER", parent, "TOPLEFT", x, -y)
+    table.insert(list, texture)
+    return texture
+end
+
+local function Box(parent, sublevel, color, x, y, width, height, list)
+    local texture = NewTexture(parent, "ARTWORK", sublevel, color)
+    texture:SetSize(width, height)
+    texture:SetPoint("CENTER", parent, "TOPLEFT", x, -y)
+    table.insert(list, texture)
+    return texture
+end
+
+-- Kartensymbole aus Kreisen und gedrehten Quadraten (die WoW-Schriften enthalten ♥♦♠♣ nicht
+-- zuverlässig). size ist die Breite des Symbols, (x, y) seine Mitte.
+-- Herz: ein auf die Spitze gestelltes Quadrat, auf dessen obere Kanten zwei Kreise sitzen.
+local function DrawHeart(parent, sublevel, color, x, y, size, list, flipped)
+    local side = size / (1 + SQRT2 / 2)
+    local direction = flipped and -1 or 1
+    local diamondY = y + direction * 0.0735 * side
+    local lobeY = diamondY - direction * 0.3536 * side
+    Diamond(parent, sublevel, color, x, diamondY, side, list)
+    Disc(parent, sublevel, color, x - 0.3536 * side, lobeY, side, list)
+    Disc(parent, sublevel, color, x + 0.3536 * side, lobeY, side, list)
+    return side
+end
+
+local function DrawStem(parent, sublevel, color, x, top, bottom, width, list)
+    local height = bottom - top
+    Box(parent, sublevel, color, x, top + height / 2, width * 0.28, height, list)
+    Box(parent, sublevel, color, x, bottom - height * 0.22, width * 0.55, height * 0.2, list)
+    Box(parent, sublevel, color, x, bottom - height * 0.07, width, height * 0.16, list)
+end
+
+local function DrawSuit(parent, suit, x, y, size, color, sublevel, list)
+    if suit == 1 then
+        DrawHeart(parent, sublevel, color, x, y, size, list, false)
+    elseif suit == 2 then
+        Diamond(parent, sublevel, color, x, y, size * 0.66, list)
+    elseif suit == 3 then
+        -- Pik: umgedrehtes Herz mit Stiel, etwas nach oben versetzt
+        local side = size / (1 + SQRT2 / 2)
+        local bodyY = y - 0.2 * side
+        DrawHeart(parent, sublevel, color, x, bodyY, size, list, true)
+        DrawStem(parent, sublevel, color, x, bodyY + 0.35 * side, bodyY + 1.25 * side, 0.6 * side, list)
+    else
+        -- Kreuz: drei Kreise mit Füllung in der Mitte und Stiel
+        local diameter = size * 0.5
+        Disc(parent, sublevel, color, x, y - 0.27 * size, diameter, list)
+        Disc(parent, sublevel, color, x - 0.25 * size, y + 0.07 * size, diameter, list)
+        Disc(parent, sublevel, color, x + 0.25 * size, y + 0.07 * size, diameter, list)
+        Disc(parent, sublevel, color, x, y - 0.02 * size, diameter * 0.55, list)
+        DrawStem(parent, sublevel, color, x, y, y + 0.52 * size, size * 0.36, list)
+    end
+end
+
+-- 1-Pixel-Rahmen aus vier Texturen, nach innen versetzt
+local function CreateFrameLines(parent, layer, sublevel, color, inset, list)
+    local function Edge(pointA, ax, ay, pointB, bx, by, horizontal)
+        local edge = NewTexture(parent, layer, sublevel, color)
+        edge:SetPoint(pointA, parent, pointA, ax * inset, ay * inset)
+        edge:SetPoint(pointB, parent, pointB, bx * inset, by * inset)
+        if horizontal then
+            edge:SetHeight(1)
+        else
+            edge:SetWidth(1)
+        end
+        table.insert(list, edge)
+    end
+    Edge("TOPLEFT", 1, -1, "TOPRIGHT", -1, -1, true)
+    Edge("BOTTOMLEFT", 1, 1, "BOTTOMRIGHT", -1, 1, true)
+    Edge("TOPLEFT", 1, -1, "BOTTOMLEFT", 1, 1, false)
+    Edge("TOPRIGHT", -1, -1, "BOTTOMRIGHT", -1, 1, false)
+end
+
+local function SetVerticalGradient(texture, bottom, top, bottomAlpha, topAlpha)
+    texture:SetColorTexture(1, 1, 1, 1)
+    texture:SetGradient("VERTICAL",
+        CreateColor(bottom[1], bottom[2], bottom[3], bottomAlpha or 1),
+        CreateColor(top[1], top[2], top[3], topAlpha or bottomAlpha or 1))
+end
+
+-- ---------------------------------------------------------------------------
+-- Hervorhebungen und Kartenansicht
+-- ---------------------------------------------------------------------------
+
+local function SetHighlight(kind, parts, color)
+    local current = highlights[kind]
+    if current == parts then
+        return
+    end
+    if current then
+        SetShownAll(current, false)
+    end
+    highlights[kind] = parts
+    if parts then
+        SetColorAll(parts, color)
+        SetShownAll(parts, true)
+    end
+end
+
+local function ClearHighlights()
+    SetHighlight("hover", nil)
+    SetHighlight("target", nil)
+end
+
+local function ShowFace(view, faceUp)
+    if view.faceShown == faceUp then
+        return
+    end
+    view.faceShown = faceUp
+    SetShownAll(view.faceParts, faceUp)
+    SetShownAll(view.backParts, not faceUp)
+end
+
+local function SetLifted(view, lifted)
+    SetShownAll(view.shadow, not lifted)
+    SetShownAll(view.liftShadow, lifted)
+end
+
+local function ApplyPosition(card)
+    card.view:SetPoint("TOPLEFT", field, "TOPLEFT", card.dx, -card.dy)
+end
+
+local function ApplyLevel(card, level)
+    if card.appliedLevel ~= level then
+        card.appliedLevel = level
+        card.view:SetFrameLevel(level)
+    end
+end
+
+-- Setzt nur das Ziel; die Karte gleitet in AnimateCards dorthin.
+local function PlaceCard(card, x, y, level)
+    card.x, card.y, card.level = x, y, level
+    ShowFace(card.view, card.faceUp and not card.revealPending)
+end
+
+local function AnimateCards(elapsed)
+    if not started then
+        return
+    end
+    local smoothing = 1 - math.exp(-elapsed * ANIM_SPEED)
+    local stillDealing = false
+    for _, card in ipairs(cards) do
+        if card.delay > 0 then
+            card.delay = card.delay - elapsed
+        elseif not card.dragging then
+            local deltaX, deltaY = card.x - card.dx, card.y - card.dy
+            local distance = math.sqrt(deltaX * deltaX + deltaY * deltaY)
+            local step = math.max(distance * smoothing, ANIM_MIN_SPEED * elapsed)
+            if distance > 0 and step < distance then
+                card.dx = card.dx + deltaX * step / distance
+                card.dy = card.dy + deltaY * step / distance
+                ApplyPosition(card)
+                ApplyLevel(card, card.level + FLY_LEVEL_BONUS)
+            elseif distance > 0 or card.appliedLevel ~= card.level or card.revealPending then
+                card.dx, card.dy = card.x, card.y
+                ApplyPosition(card)
+                ApplyLevel(card, card.level)
+                if card.revealPending then
+                    card.revealPending = false
+                    ShowFace(card.view, card.faceUp)
                 end
-                local texture = parent:CreateTexture(nil, "ARTWORK", nil, 2)
-                texture:SetColorTexture(color[1], color[2], color[3], 1)
-                texture:SetSize((runEnd - column + 1) * pixel, pixel)
-                texture:SetPoint("TOPLEFT", parent, "TOPLEFT", x + (column - 1) * pixel, -(y + (row - 1) * pixel))
-                table.insert(textures, texture)
-                column = runEnd + 1
-            else
-                column = column + 1
             end
         end
+        if card.delay > 0 or card.revealPending then
+            stillDealing = true
+        end
     end
-    return textures
-end
-
-local function SetCardFaceUp(view, faceUp)
-    view.face:SetShown(faceUp)
-    view.rankText:SetShown(faceUp)
-    for _, texture in ipairs(view.faceParts) do
-        texture:SetShown(faceUp)
-    end
-    view.back:SetShown(not faceUp)
-    view.backTrim:SetShown(not faceUp)
-    view.backInner:SetShown(not faceUp)
-end
-
-local function PlaceCard(card, x, y, level)
-    card.x, card.y = x, y
-    card.view:SetPoint("TOPLEFT", field, "TOPLEFT", x, -y)
-    card.view:SetFrameLevel(level)
-    SetCardFaceUp(card.view, card.faceUp)
+    dealing = stillDealing
 end
 
 local function GetTableauOffsets(pile)
@@ -448,12 +644,13 @@ local function GetTableauOffsets(pile)
 end
 
 Layout = function()
+    SetHighlight("hover", nil)
     local baseLevel = field:GetFrameLevel() + 5
 
     for index, card in ipairs(stock.cards) do
         PlaceCard(card, ColumnX(1), TOP_Y, baseLevel + index)
     end
-    stockLabel:SetShown(#stock.cards == 0 and #waste.cards > 0)
+    stockRing:SetShown(#stock.cards == 0 and #waste.cards > 0)
 
     -- Bei "Zieh 3" werden die obersten drei Karten aufgefächert.
     local fanCount = mode == "draw3" and math.min(3, #waste.cards) or 1
@@ -479,15 +676,17 @@ Layout = function()
 end
 
 local function UpdateHud()
-    scoreText:SetText("Punkte: " .. FormatNumber(score))
-    recordText:SetText("Rekord: " .. FormatNumber(math.max(GetHighscore(), score)))
+    scoreValue:SetText(FormatNumber(score))
+    recordValue:SetText(FormatNumber(math.max(GetHighscore(), score)))
 end
 
 local function ShowOverlay(title, text, buttonText, onClick)
+    pendingOverlay = nil
     overlayTitle:SetText(title)
     overlayText:SetText(text)
     overlayButton:SetText(buttonText)
     overlayButton:SetScript("OnClick", onClick)
+    overlayPanel:SetHeight(20 + overlayTitle:GetStringHeight() + 12 + overlayText:GetStringHeight() + 18 + 24 + 18)
     overlay:Show()
 end
 
@@ -495,6 +694,11 @@ end
 -- Maus
 -- ---------------------------------------------------------------------------
 
+local function CanInteract()
+    return state == "running" and not autoFinishing and not dealing and not drag
+end
+
+-- Ziel ist die Spalte unter der Mitte der gezogenen Karte.
 local function FindDropTarget(x, y)
     if y < TABLEAU_Y - 6 then
         for index, pile in ipairs(foundations) do
@@ -514,8 +718,43 @@ local function FindDropTarget(x, y)
     return nil
 end
 
+local function GetDragTarget()
+    local x, y = GetCursorInField()
+    local centerX = x - drag.offsetX + CARD_WIDTH / 2
+    local centerY = y - drag.offsetY + CARD_HEIGHT / 2
+    local target = FindDropTarget(centerX, centerY)
+    if target and IsMoveValid(drag.pile, drag.index, target) then
+        return target
+    end
+end
+
+local function HighlightPile(pile)
+    if not pile then
+        SetHighlight("target", nil)
+        return
+    end
+    local top = TopCard(pile)
+    SetHighlight("target", top and top.view.glow or pile.glow, TARGET_GLOW)
+end
+
+local function OnCardEnter(card)
+    if not CanInteract() then
+        return
+    end
+    local pile = card.pile
+    if (pile.kind == "stock" and card == TopCard(pile)) or CanPickUp(pile, IndexOf(card)) then
+        SetHighlight("hover", card.view.glow, HOVER_GLOW)
+    end
+end
+
+local function OnCardLeave(card)
+    if highlights.hover == card.view.glow then
+        SetHighlight("hover", nil)
+    end
+end
+
 local function OnCardMouseDown(card, button)
-    if state ~= "running" or autoFinishing or drag then
+    if not CanInteract() then
         return
     end
     local pile = card.pile
@@ -538,27 +777,45 @@ local function OnCardMouseDown(card, button)
         return
     end
 
+    local run = {}
+    for runIndex = index, #pile.cards do
+        table.insert(run, pile.cards[runIndex])
+    end
     local x, y = GetCursorInField()
     drag = {
         pile = pile,
         index = index,
+        cards = run,
         startX = x,
         startY = y,
-        offsetX = x - card.x,
-        offsetY = y - card.y,
+        offsetX = x - card.dx,
+        offsetY = y - card.dy,
         moved = false,
     }
+end
+
+local function EndDrag()
+    local current = drag
+    drag = nil
+    SetHighlight("target", nil)
+    if current then
+        for _, card in ipairs(current.cards) do
+            card.dragging = false
+            SetLifted(card.view, false)
+        end
+    end
+    return current
 end
 
 local function OnCardMouseUp(button)
     if not drag or button ~= "LeftButton" then
         return
     end
-    local current = drag
-    drag = nil
+    local wasMoved = drag.moved
+    local target = wasMoved and GetDragTarget()
+    local current = EndDrag()
 
-    if current.moved then
-        local target = FindDropTarget(GetCursorInField())
+    if wasMoved then
         if target then
             TryMove(current.pile, current.index, target)
         end
@@ -576,21 +833,26 @@ local function UpdateDrag()
             return
         end
         drag.moved = true
+        SetHighlight("hover", nil)
+        for _, card in ipairs(drag.cards) do
+            card.dragging = true
+            SetLifted(card.view, true)
+        end
     end
 
-    local level = field:GetFrameLevel() + 200
-    local cardsInPile = drag.pile.cards
-    for index = drag.index, #cardsInPile do
-        local card = cardsInPile[index]
-        card.view:SetPoint("TOPLEFT", field, "TOPLEFT",
-            x - drag.offsetX, -(y - drag.offsetY + (index - drag.index) * UP_OFFSET))
-        card.view:SetFrameLevel(level + index)
+    local level = field:GetFrameLevel() + DRAG_LEVEL_BONUS
+    for offset, card in ipairs(drag.cards) do
+        card.dx = x - drag.offsetX
+        card.dy = y - drag.offsetY + (offset - 1) * UP_OFFSET
+        ApplyPosition(card)
+        ApplyLevel(card, level + offset)
     end
+    HighlightPile(GetDragTarget())
 end
 
 local function CancelDrag()
     if drag then
-        drag = nil
+        EndDrag()
         Layout()
     end
 end
@@ -599,54 +861,124 @@ end
 -- Aufbau
 -- ---------------------------------------------------------------------------
 
+local function CreateCardFace(view, suit, rank, color, parts)
+    AppendAll(parts, CreateRounded(view, "BORDER", 1, CARD_RADIUS - 1, FACE_COLOR, 1, 1, 1, 1))
+
+    -- Eckzeichen: oben Wert links und Farbe rechts (bleiben in überlappenden Reihen sichtbar),
+    -- unten gespiegelt.
+    local topRank = CreateText(view, 13, nil, CARD_FONT)
+    topRank:SetPoint("TOPLEFT", view, "TOPLEFT", 3, -2)
+    topRank:SetTextColor(color[1], color[2], color[3])
+    topRank:SetText(RANK_NAMES[rank])
+    table.insert(parts, topRank)
+
+    local bottomRank = CreateText(view, 13, nil, CARD_FONT)
+    bottomRank:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -3, 2)
+    bottomRank:SetTextColor(color[1], color[2], color[3])
+    bottomRank:SetText(RANK_NAMES[rank])
+    table.insert(parts, bottomRank)
+
+    DrawSuit(view, suit, CARD_WIDTH - 8, 8.5, 8, color, 3, parts)
+    DrawSuit(view, suit, 8, CARD_HEIGHT - 8.5, 8, color, 3, parts)
+
+    local centerX, centerY = CARD_WIDTH / 2, CARD_HEIGHT / 2
+    if rank >= 11 then
+        -- Bildkarten: eingerahmtes Feld mit Buchstabe und Farbe
+        local frameBorder = NewTexture(view, "ARTWORK", 0, { color[1], color[2], color[3], 0.85 })
+        frameBorder:SetPoint("TOPLEFT", view, "TOPLEFT", 10, -16)
+        frameBorder:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -10, 16)
+        table.insert(parts, frameBorder)
+
+        local frameFill = view:CreateTexture(nil, "ARTWORK", nil, 1)
+        frameFill:SetPoint("TOPLEFT", frameBorder, "TOPLEFT", 1, -1)
+        frameFill:SetPoint("BOTTOMRIGHT", frameBorder, "BOTTOMRIGHT", -1, 1)
+        SetVerticalGradient(frameFill, { COURT_FILL[1] * 0.92, COURT_FILL[2] * 0.88, COURT_FILL[3] * 0.8 }, COURT_FILL)
+        table.insert(parts, frameFill)
+
+        local band = NewTexture(view, "ARTWORK", 2, { GOLD[1], GOLD[2] * 0.85, GOLD[3] * 0.4, 0.9 })
+        band:SetPoint("TOPLEFT", frameFill, "TOPLEFT", 0, -2)
+        band:SetPoint("TOPRIGHT", frameFill, "TOPRIGHT", 0, -2)
+        band:SetHeight(1)
+        table.insert(parts, band)
+        local bandBottom = NewTexture(view, "ARTWORK", 2, { GOLD[1], GOLD[2] * 0.85, GOLD[3] * 0.4, 0.9 })
+        bandBottom:SetPoint("BOTTOMLEFT", frameFill, "BOTTOMLEFT", 0, 2)
+        bandBottom:SetPoint("BOTTOMRIGHT", frameFill, "BOTTOMRIGHT", 0, 2)
+        bandBottom:SetHeight(1)
+        table.insert(parts, bandBottom)
+
+        local letter = CreateText(view, 16)
+        letter:SetPoint("CENTER", view, "TOPLEFT", centerX, -(centerY - 4))
+        letter:SetTextColor(color[1], color[2], color[3])
+        letter:SetText(RANK_NAMES[rank])
+        table.insert(parts, letter)
+
+        DrawSuit(view, suit, centerX, centerY + 8, 8, color, 3, parts)
+    elseif rank == 1 then
+        DrawSuit(view, suit, centerX, centerY, 22, color, 3, parts)
+    else
+        DrawSuit(view, suit, centerX, centerY, 16, color, 3, parts)
+    end
+end
+
+local function CreateCardBack(view, parts)
+    AppendAll(parts, CreateRounded(view, "BORDER", 1, CARD_RADIUS - 1, BACK_COLOR, 1, 1, 1, 1))
+
+    local panel = view:CreateTexture(nil, "ARTWORK", nil, 0)
+    panel:SetPoint("TOPLEFT", view, "TOPLEFT", 4, -4)
+    panel:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -4, 4)
+    SetVerticalGradient(panel, BACK_DARK, BACK_LIGHT)
+    table.insert(parts, panel)
+
+    CreateFrameLines(view, "ARTWORK", 1, { GOLD[1], GOLD[2], GOLD[3], 0.85 }, 3, parts)
+    CreateFrameLines(view, "ARTWORK", 1, { GOLD[1], GOLD[2], GOLD[3], 0.3 }, 6, parts)
+
+    -- Emblem: verschachtelte Rauten mit vier kleinen Rauten drumherum
+    local centerX, centerY = CARD_WIDTH / 2, CARD_HEIGHT / 2
+    Diamond(view, 2, GOLD, centerX, centerY, 13, parts)
+    Diamond(view, 3, BACK_COLOR, centerX, centerY, 9, parts)
+    Diamond(view, 4, GOLD, centerX, centerY, 4, parts)
+    local dotColor = { GOLD[1], GOLD[2], GOLD[3], 0.7 }
+    Diamond(view, 2, dotColor, centerX, centerY - 17, 3, parts)
+    Diamond(view, 2, dotColor, centerX, centerY + 17, 3, parts)
+    Diamond(view, 2, dotColor, centerX - 11, centerY, 3, parts)
+    Diamond(view, 2, dotColor, centerX + 11, centerY, 3, parts)
+end
+
 local function CreateCard(suit, rank)
-    local card = { suit = suit, rank = rank, faceUp = false, x = 0, y = 0 }
+    local card = {
+        suit = suit, rank = rank, faceUp = false,
+        x = 0, y = 0, dx = 0, dy = 0, level = 0, delay = 0,
+    }
     local color = suit <= 2 and RED or BLACK
 
     local view = CreateFrame("Frame", nil, field)
     view:SetSize(CARD_WIDTH, CARD_HEIGHT)
     view:EnableMouse(true)
 
-    local edge = view:CreateTexture(nil, "BACKGROUND")
-    edge:SetAllPoints()
-    edge:SetColorTexture(0.08, 0.08, 0.1, 1)
+    view.glow = CreateRounded(view, "BACKGROUND", -8, CARD_RADIUS + 2, TARGET_GLOW, -2, -2, -2, -2)
+    SetShownAll(view.glow, false)
+    view.shadow = CreateRounded(view, "BACKGROUND", -6, CARD_RADIUS, { 0, 0, 0, 0.3 }, 1, 2, -1, -2)
+    view.liftShadow = CreateRounded(view, "BACKGROUND", -7, CARD_RADIUS + 1, { 0, 0, 0, 0.35 }, 2, 4, -4, -6)
+    SetShownAll(view.liftShadow, false)
+    CreateRounded(view, "BORDER", 0, CARD_RADIUS, CARD_EDGE)
 
-    view.face = view:CreateTexture(nil, "BORDER")
-    view.face:SetPoint("TOPLEFT", view, "TOPLEFT", 1, -1)
-    view.face:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -1, 1)
-    view.face:SetColorTexture(FACE_COLOR[1], FACE_COLOR[2], FACE_COLOR[3], 1)
-
-    view.back = view:CreateTexture(nil, "BORDER")
-    view.back:SetPoint("TOPLEFT", view, "TOPLEFT", 1, -1)
-    view.back:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -1, 1)
-    view.back:SetColorTexture(BACK_COLOR[1], BACK_COLOR[2], BACK_COLOR[3], 1)
-
-    view.backTrim = view:CreateTexture(nil, "ARTWORK", nil, 0)
-    view.backTrim:SetPoint("TOPLEFT", view, "TOPLEFT", 4, -4)
-    view.backTrim:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -4, 4)
-    view.backTrim:SetColorTexture(BACK_TRIM_COLOR[1], BACK_TRIM_COLOR[2], BACK_TRIM_COLOR[3], 1)
-
-    view.backInner = view:CreateTexture(nil, "ARTWORK", nil, 1)
-    view.backInner:SetPoint("TOPLEFT", view, "TOPLEFT", 6, -6)
-    view.backInner:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -6, 6)
-    view.backInner:SetColorTexture(BACK_COLOR[1], BACK_COLOR[2], BACK_COLOR[3], 1)
-
-    view.rankText = CreateText(view, 12)
-    view.rankText:SetPoint("TOPLEFT", view, "TOPLEFT", 3, -3)
-    view.rankText:SetTextColor(color[1], color[2], color[3])
-    view.rankText:SetText(RANK_NAMES[rank])
-
-    -- Kleines Symbol oben rechts (bleibt in überlappenden Reihen sichtbar), großes in der Mitte.
-    view.faceParts = CreateSuitGlyph(view, suit, 2, CARD_WIDTH - 17, 3, color)
-    for _, texture in ipairs(CreateSuitGlyph(view, suit, 3, (CARD_WIDTH - 21) / 2, 28, color)) do
-        table.insert(view.faceParts, texture)
-    end
+    view.faceParts = {}
+    view.backParts = {}
+    CreateCardFace(view, suit, rank, color, view.faceParts)
+    CreateCardBack(view, view.backParts)
+    ShowFace(view, false)
 
     view:SetScript("OnMouseDown", function(_, button)
         OnCardMouseDown(card, button)
     end)
     view:SetScript("OnMouseUp", function(_, button)
         OnCardMouseUp(button)
+    end)
+    view:SetScript("OnEnter", function()
+        OnCardEnter(card)
+    end)
+    view:SetScript("OnLeave", function()
+        OnCardLeave(card)
     end)
 
     card.view = view
@@ -658,18 +990,15 @@ local function CreateSlot(x, y, label)
     slot:SetSize(CARD_WIDTH, CARD_HEIGHT)
     slot:SetPoint("TOPLEFT", field, "TOPLEFT", x, -y)
 
-    local outline = slot:CreateTexture(nil, "BACKGROUND", nil, 1)
-    outline:SetAllPoints()
-    outline:SetColorTexture(1, 1, 1, 0.18)
-    local inner = slot:CreateTexture(nil, "BACKGROUND", nil, 2)
-    inner:SetPoint("TOPLEFT", slot, "TOPLEFT", 1, -1)
-    inner:SetPoint("BOTTOMRIGHT", slot, "BOTTOMRIGHT", -1, 1)
-    inner:SetColorTexture(TABLE_COLOR[1], TABLE_COLOR[2], TABLE_COLOR[3], 1)
+    slot.glow = CreateRounded(slot, "BACKGROUND", 0, CARD_RADIUS + 2, TARGET_GLOW, -2, -2, -2, -2)
+    SetShownAll(slot.glow, false)
+    CreateRounded(slot, "BACKGROUND", 1, CARD_RADIUS, { 1, 1, 1, 0.2 })
+    CreateRounded(slot, "BACKGROUND", 2, CARD_RADIUS - 1, { 0, 0, 0, 0.38 }, 1, 1, 1, 1)
 
     if label then
-        local text = CreateText(slot, 14)
+        local text = CreateText(slot, 18)
         text:SetPoint("CENTER")
-        text:SetTextColor(1, 1, 1, 0.25)
+        text:SetTextColor(1, 1, 1, 0.16)
         text:SetText(label)
     end
     return slot
@@ -681,17 +1010,140 @@ local function CreatePile(kind)
     return pile
 end
 
+local function CreateFelt()
+    local felt = field:CreateTexture(nil, "BACKGROUND", nil, -8)
+    felt:SetAllPoints()
+    SetVerticalGradient(felt, FELT_DARK, FELT_LIGHT)
+
+    -- weiches Licht von oben auf den Tisch
+    local light = NewTexture(field, "BACKGROUND", -7, { 1, 1, 0.85, 0.07 }, CIRCLE)
+    light:SetSize(FIELD_WIDTH * 1.25, FIELD_HEIGHT * 0.9)
+    light:SetPoint("CENTER", field, "CENTER", 0, 40)
+
+    -- dunkle Ränder
+    local vignette = 34
+    local edges = {
+        { "TOPLEFT", "TOPRIGHT", "VERTICAL", false },
+        { "BOTTOMLEFT", "BOTTOMRIGHT", "VERTICAL", true },
+        { "TOPLEFT", "BOTTOMLEFT", "HORIZONTAL", true },
+        { "TOPRIGHT", "BOTTOMRIGHT", "HORIZONTAL", false },
+    }
+    for _, edge in ipairs(edges) do
+        local texture = field:CreateTexture(nil, "BACKGROUND", nil, -6)
+        texture:SetPoint(edge[1])
+        texture:SetPoint(edge[2])
+        if edge[3] == "VERTICAL" then
+            texture:SetHeight(vignette)
+        else
+            texture:SetWidth(vignette)
+        end
+        texture:SetColorTexture(1, 1, 1, 1)
+        -- VERTICAL: erste Farbe unten, HORIZONTAL: erste Farbe links
+        local dark, clear = CreateColor(0, 0, 0, 0.4), CreateColor(0, 0, 0, 0)
+        if edge[4] then
+            texture:SetGradient(edge[3], dark, clear)
+        else
+            texture:SetGradient(edge[3], clear, dark)
+        end
+    end
+
+    local hairlines = {}
+    CreateFrameLines(field, "BACKGROUND", -5, { GOLD[1], GOLD[2], GOLD[3], 0.3 }, 0, hairlines)
+end
+
+local function CreateStat(hud, x, label, valueColor)
+    local labelText = CreateText(hud, 9)
+    labelText:SetPoint("LEFT", hud, "LEFT", x, 0)
+    labelText:SetTextColor(LABEL_COLOR[1], LABEL_COLOR[2], LABEL_COLOR[3])
+    labelText:SetText(label)
+
+    local value = CreateText(hud, 12, "OUTLINE")
+    value:SetPoint("LEFT", labelText, "RIGHT", 5, 0)
+    if valueColor then
+        value:SetTextColor(valueColor[1], valueColor[2], valueColor[3])
+    end
+    return value
+end
+
+local function CreateHud()
+    local hud = CreateFrame("Frame", nil, field)
+    hud:SetPoint("BOTTOMLEFT", field, "BOTTOMLEFT", 0, 0)
+    hud:SetPoint("BOTTOMRIGHT", field, "BOTTOMRIGHT", 0, 0)
+    hud:SetHeight(HUD_HEIGHT)
+    hud:SetFrameLevel(field:GetFrameLevel() + 2)
+
+    local background = hud:CreateTexture(nil, "BACKGROUND")
+    background:SetAllPoints()
+    SetVerticalGradient(background, { 0, 0, 0 }, { 0, 0, 0 }, 0.7, 0.45)
+
+    local line = NewTexture(hud, "BORDER", 0, { GOLD[1], GOLD[2], GOLD[3], 0.35 })
+    line:SetPoint("TOPLEFT")
+    line:SetPoint("TOPRIGHT")
+    line:SetHeight(1)
+
+    scoreValue = CreateStat(hud, 9, "PUNKTE")
+    timeValue = CreateStat(hud, 110, "ZEIT")
+    recordValue = CreateStat(hud, 178, "REKORD", GOLD)
+
+    local newGameButton = CreateFrame("Button", nil, hud, "UIPanelButtonTemplate")
+    newGameButton:SetSize(56, 20)
+    newGameButton:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
+    newGameButton:SetText("Neu")
+    newGameButton:SetScript("OnClick", function()
+        Solitaire.Start(mode)
+    end)
+end
+
+local function CreateOverlay(border)
+    overlay = CreateFrame("Frame", nil, border)
+    overlay:SetAllPoints(field)
+    overlay:SetFrameLevel(field:GetFrameLevel() + 400)
+    overlay:EnableMouse(true)   -- verhindert Klicks auf die Karten darunter
+    local dim = overlay:CreateTexture(nil, "BACKGROUND")
+    dim:SetAllPoints()
+    dim:SetColorTexture(0, 0.02, 0.01, 0.6)
+
+    overlayPanel = CreateFrame("Frame", nil, overlay, "BackdropTemplate")
+    overlayPanel:SetSize(250, 150)
+    overlayPanel:SetPoint("CENTER", overlay, "CENTER", 0, 10)
+    overlayPanel:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    overlayPanel:SetBackdropColor(0.05, 0.06, 0.1, 0.95)
+    overlayPanel:SetBackdropBorderColor(FRAME_BLUE[1], FRAME_BLUE[2], FRAME_BLUE[3], 1)
+
+    local accent = overlayPanel:CreateTexture(nil, "ARTWORK")
+    accent:SetPoint("TOPLEFT", overlayPanel, "TOPLEFT", 1, -1)
+    accent:SetPoint("TOPRIGHT", overlayPanel, "TOPRIGHT", -1, -1)
+    accent:SetHeight(3)
+    accent:SetColorTexture(1, 1, 1, 1)
+    accent:SetGradient("HORIZONTAL", CreateColor(0.15, 0.45, 0.8, 1), CreateColor(GOLD[1], GOLD[2], GOLD[3], 1))
+
+    overlayTitle = CreateText(overlayPanel, 22)
+    overlayTitle:SetPoint("TOP", overlayPanel, "TOP", 0, -20)
+    overlayTitle:SetTextColor(1, 0.84, 0.0)
+
+    overlayText = CreateText(overlayPanel, 12)
+    overlayText:SetPoint("TOP", overlayTitle, "BOTTOM", 0, -12)
+    overlayText:SetWidth(220)
+    overlayText:SetSpacing(3)
+
+    overlayButton = CreateFrame("Button", nil, overlayPanel, "UIPanelButtonTemplate")
+    overlayButton:SetSize(120, 24)
+    overlayButton:SetPoint("BOTTOM", overlayPanel, "BOTTOM", 0, 18)
+    overlay:Hide()
+end
+
 local function CreateTable()
     local border = CreateFrame("Frame", nil, root, "BackdropTemplate")
     border:SetSize(FIELD_WIDTH + FIELD_BORDER * 2, FIELD_HEIGHT + FIELD_BORDER * 2)
     border:SetPoint("TOP", root, "TOP", 0, -10)
     border:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = FIELD_BORDER })
-    border:SetBackdropColor(TABLE_COLOR[1], TABLE_COLOR[2], TABLE_COLOR[3], 1)
-    border:SetBackdropBorderColor(0.0, 0.33, 0.66, 1)
+    border:SetBackdropColor(FELT_DARK[1], FELT_DARK[2], FELT_DARK[3], 1)
+    border:SetBackdropBorderColor(FRAME_BLUE[1], FRAME_BLUE[2], FRAME_BLUE[3], 1)
 
     field = CreateFrame("Frame", nil, border)
     field:SetSize(FIELD_WIDTH, FIELD_HEIGHT)
     field:SetPoint("CENTER")
+    CreateFelt()
 
     stock = CreatePile("stock")
     waste = CreatePile("waste")
@@ -706,23 +1158,30 @@ local function CreateTable()
     local stockSlot = CreateSlot(ColumnX(1), TOP_Y)
     stockSlot:EnableMouse(true)
     stockSlot:SetScript("OnMouseDown", function()
-        if state == "running" and not autoFinishing and #stock.cards == 0 then
+        if CanInteract() and #stock.cards == 0 then
             DrawFromStock()
             Layout()
             UpdateHud()
         end
     end)
-    stockLabel = CreateText(stockSlot, 10)
-    stockLabel:SetPoint("CENTER")
+    stockRing = CreateFrame("Frame", nil, stockSlot)
+    stockRing:SetAllPoints()
+    local ringParts = {}
+    Disc(stockRing, 0, { 1, 1, 1, 0.45 }, CARD_WIDTH / 2, 25, 22, ringParts)
+    Disc(stockRing, 1, { 0.03, 0.22, 0.12, 1 }, CARD_WIDTH / 2, 25, 17, ringParts)
+    Diamond(stockRing, 2, { 1, 1, 1, 0.45 }, CARD_WIDTH / 2, 25, 5, ringParts)
+    stockLabel = CreateText(stockRing, 9)
+    stockLabel:SetPoint("BOTTOM", stockRing, "BOTTOM", 0, 6)
     stockLabel:SetTextColor(1, 1, 1, 0.6)
     stockLabel:SetText("Wenden")
+    stockRing:Hide()
 
     CreateSlot(ColumnX(2), TOP_Y)
     for index = 1, 4 do
-        CreateSlot(ColumnX(3 + index), TOP_Y, "A")
+        foundations[index].glow = CreateSlot(ColumnX(3 + index), TOP_Y, "A").glow
     end
     for column = 1, 7 do
-        CreateSlot(ColumnX(column), TABLEAU_Y, "K")
+        tableau[column].glow = CreateSlot(ColumnX(column), TABLEAU_Y, "K").glow
     end
 
     for suit = 1, 4 do
@@ -731,53 +1190,8 @@ local function CreateTable()
         end
     end
 
-    local hud = CreateFrame("Frame", nil, field)
-    hud:SetPoint("BOTTOMLEFT", field, "BOTTOMLEFT", 0, 0)
-    hud:SetPoint("BOTTOMRIGHT", field, "BOTTOMRIGHT", 0, 0)
-    hud:SetHeight(HUD_HEIGHT)
-    hud:SetFrameLevel(field:GetFrameLevel() + 2)
-    local hudBackground = hud:CreateTexture(nil, "BACKGROUND")
-    hudBackground:SetAllPoints()
-    hudBackground:SetColorTexture(0, 0, 0, 0.35)
-
-    scoreText = CreateText(hud, 11)
-    scoreText:SetPoint("LEFT", hud, "LEFT", 8, 0)
-
-    timeText = CreateText(hud, 11)
-    timeText:SetPoint("LEFT", hud, "LEFT", 112, 0)
-
-    recordText = CreateText(hud, 11)
-    recordText:SetPoint("LEFT", hud, "LEFT", 168, 0)
-    recordText:SetTextColor(1, 0.82, 0.2)
-
-    local newGameButton = CreateFrame("Button", nil, hud, "UIPanelButtonTemplate")
-    newGameButton:SetSize(56, 20)
-    newGameButton:SetPoint("RIGHT", hud, "RIGHT", -4, 0)
-    newGameButton:SetText("Neu")
-    newGameButton:SetScript("OnClick", function()
-        Solitaire.Start(mode)
-    end)
-
-    overlay = CreateFrame("Frame", nil, border)
-    overlay:SetAllPoints(field)
-    overlay:SetFrameLevel(field:GetFrameLevel() + 400)
-    overlay:EnableMouse(true)   -- verhindert Klicks auf die Karten darunter
-    local overlayBackground = overlay:CreateTexture(nil, "BACKGROUND")
-    overlayBackground:SetAllPoints()
-    overlayBackground:SetColorTexture(0, 0, 0, 0.75)
-
-    overlayTitle = CreateText(overlay, 24)
-    overlayTitle:SetPoint("CENTER", overlay, "CENTER", 0, 50)
-    overlayTitle:SetTextColor(1, 0.84, 0.0)
-
-    overlayText = CreateText(overlay, 12)
-    overlayText:SetPoint("TOP", overlayTitle, "BOTTOM", 0, -12)
-    overlayText:SetWidth(FIELD_WIDTH - 40)
-
-    overlayButton = CreateFrame("Button", nil, overlay, "UIPanelButtonTemplate")
-    overlayButton:SetSize(120, 24)
-    overlayButton:SetPoint("TOP", overlayText, "BOTTOM", 0, -16)
-    overlay:Hide()
+    CreateHud()
+    CreateOverlay(border)
 end
 
 function Solitaire.Create(parent)
@@ -788,7 +1202,17 @@ function Solitaire.Create(parent)
 
     root:SetScript("OnHide", CancelDrag)
     root:SetScript("OnUpdate", function(_, elapsed)
-        if state ~= "running" then
+        AnimateCards(elapsed)
+
+        if pendingOverlay then
+            pendingOverlay.delay = pendingOverlay.delay - elapsed
+            if pendingOverlay.delay <= 0 then
+                local spec = pendingOverlay
+                ShowOverlay(spec.title, spec.text, spec.buttonText, spec.onClick)
+            end
+        end
+
+        if state ~= "running" or dealing then
             return
         end
 
@@ -796,7 +1220,7 @@ function Solitaire.Create(parent)
         local second = math.floor(seconds)
         if second ~= shownSecond then
             shownSecond = second
-            timeText:SetText(FormatTime(second))
+            timeValue:SetText(FormatTime(second))
         end
 
         if drag then
@@ -830,7 +1254,7 @@ CheckFinished = function()
     if CountFoundationCards() == 52 then
         state = "over"
         autoFinishing = false
-        drag = nil
+        EndDrag()
 
         local bonus = 0
         if seconds >= TIME_BONUS_MIN_SECONDS then
@@ -845,9 +1269,16 @@ CheckFinished = function()
         if isRecord then
             text = text .. "\n\n|cffffd100Neuer Rekord!|r"
         end
-        ShowOverlay("GEWONNEN!", text, "Neues Spiel", function()
-            Solitaire.Start(mode)
-        end)
+        -- Erst einblenden, wenn die letzte Karte gelandet ist.
+        pendingOverlay = {
+            delay = WIN_OVERLAY_DELAY,
+            title = "GEWONNEN!",
+            text = text,
+            buttonText = "Neues Spiel",
+            onClick = function()
+                Solitaire.Start(mode)
+            end,
+        }
         UpdateHud()
     elseif not autoFinishing and CanAutoFinish() then
         autoFinishing = true
@@ -866,9 +1297,11 @@ function Solitaire.Start(modeId)
     seconds = 0
     shownSecond = nil
     moved = false
-    drag = nil
+    EndDrag()
+    ClearHighlights()
     autoFinishing = false
     resultSaved = false
+    pendingOverlay = nil
     for _, pile in ipairs(allPiles) do
         pile.cards = {}
     end
@@ -876,6 +1309,11 @@ function Solitaire.Start(modeId)
     local deck = {}
     for index, card in ipairs(cards) do
         card.faceUp = false
+        card.revealPending = false
+        card.delay = 0
+        -- alle Karten starten auf dem Nachziehstapel und werden von dort ausgeteilt
+        card.dx, card.dy = ColumnX(1), TOP_Y
+        ApplyPosition(card)
         deck[index] = card
     end
     for index = #deck, 2, -1 do
@@ -891,6 +1329,7 @@ function Solitaire.Start(modeId)
             nextCard = nextCard + 1
             card.pile = tableau[column]
             card.faceUp = row == column
+            card.revealPending = card.faceUp
             table.insert(tableau[column].cards, card)
         end
     end
@@ -900,10 +1339,21 @@ function Solitaire.Start(modeId)
         table.insert(stock.cards, card)
     end
 
+    -- Austeilen wie am echten Tisch: reihenweise von links nach rechts.
+    local order = 0
+    for row = 1, 7 do
+        for column = row, 7 do
+            tableau[column].cards[row].delay = DEAL_START_DELAY + order * DEAL_STEP
+            order = order + 1
+        end
+    end
+
     state = "running"
+    started = true
+    dealing = true
     overlay:Hide()
     Sounds.Play("shuffle")
-    timeText:SetText(FormatTime(0))
+    timeValue:SetText(FormatTime(0))
     Layout()
     UpdateHud()
 end
@@ -913,6 +1363,7 @@ function Solitaire.Pause()
         return
     end
     CancelDrag()
+    ClearHighlights()
     state = "paused"
     Sounds.Play("pause")
     ShowOverlay("PAUSE", "Die Zeit ist angehalten.", "Weiter", function()
@@ -943,9 +1394,11 @@ function Solitaire.Stop(reason)
     end
 
     state = "idle"
-    drag = nil
+    EndDrag()
     autoFinishing = false
+    pendingOverlay = nil
     if overlay then
+        ClearHighlights()
         overlay:Hide()
     end
 end

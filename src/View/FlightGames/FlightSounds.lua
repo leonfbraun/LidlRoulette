@@ -34,9 +34,12 @@ local EFFECTS = {
     tetris = { kits = { "UI_WORLDQUEST_COMPLETE", "LFG_REWARDS" }, id = 878 },
 
     -- Gnome-Jump
-    spring = { kits = { "IG_MINIMAP_ZOOM_IN" }, id = 867 },
-    platformBreak = { kits = { "IG_QUEST_LOG_ABANDON_QUEST" }, id = 846 },
-    platformVanish = { kits = { "IG_MINIMAP_ZOOM_OUT" }, id = 868 },
+    -- Feder: federndes "Bwoing" des Karten-Pings statt Minimap-Klick
+    spring = { kits = { "MAP_PING" }, id = 3175 },
+    -- Brechende Plattform: dumpfer, abfallender Ton (wie Ziel verloren) statt Papierreißen
+    platformBreak = { kits = { "INTERFACE_SOUND_LOST_TARGET_UNIT" }, id = 684 },
+    -- Wolke verpufft: kurzes "Plopp"
+    platformVanish = { file = MEDIA .. "Popups\\Popup2.ogg" },
 
     -- Edelstein-Rausch
     select = { kits = { "U_CHAT_SCROLL_BUTTON" }, id = 1115 },
