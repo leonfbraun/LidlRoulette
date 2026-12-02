@@ -1,8 +1,8 @@
 local addonName, addonTable = ...
 
 -- Solitär (Klondike): Karten auf die vier Ablagestapel bringen, sortiert von Ass bis König.
--- Bedienung mit der Maus: Karten ziehen und ablegen, ein einfacher Klick legt die Karte
--- automatisch an die beste passende Stelle, Rechtsklick legt sie auf einen Ablagestapel.
+-- Bedienung mit der Maus: Karten ziehen und ablegen, Rechtsklick legt die oberste Karte
+-- auf einen passenden Ablagestapel. Ein einfacher Klick macht keinen Zug.
 -- Modi: "draw1" (eine Karte vom Stapel ziehen) und "draw3" (drei Karten).
 local Solitaire = {}
 addonTable.SolitaireGame = Solitaire
@@ -276,27 +276,6 @@ local function TryMoveToFoundation(fromPile, index)
     for _, foundation in ipairs(foundations) do
         if TryMove(fromPile, index, foundation) then
             return true
-        end
-    end
-    return false
-end
-
--- Einfacher Klick: erst Ablagestapel, dann eine passende Reihe, zuletzt (nur für Könige) eine leere Reihe.
-local function AutoMove(fromPile, index)
-    if TryMoveToFoundation(fromPile, index) then
-        return true
-    end
-    for _, pile in ipairs(tableau) do
-        if #pile.cards > 0 and TryMove(fromPile, index, pile) then
-            return true
-        end
-    end
-    -- Ein König, der schon ganz unten in einer Reihe liegt, muss nicht in eine andere leere Reihe.
-    if not (fromPile.kind == "tableau" and index == 1) then
-        for _, pile in ipairs(tableau) do
-            if #pile.cards == 0 and TryMove(fromPile, index, pile) then
-                return true
-            end
         end
     end
     return false
@@ -853,12 +832,9 @@ local function OnCardMouseUp(button)
     local target = wasMoved and GetDragTarget()
     local current = EndDrag()
 
-    if wasMoved then
-        if target then
-            TryMove(current.pile, current.index, target)
-        end
-    else
-        AutoMove(current.pile, current.index)
+    -- Ein einfacher Klick ohne Ziehen bewegt nichts: der Spieler muss die Karte selbst ablegen.
+    if wasMoved and target then
+        TryMove(current.pile, current.index, target)
     end
     Layout()
     UpdateHud()

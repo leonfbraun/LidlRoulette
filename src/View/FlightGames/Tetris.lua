@@ -818,6 +818,14 @@ local function CreateSidePanel(boardFrame)
     Label("ZEIT", 0, -114)
     timeValue = Value(16, 0, -128)
 
+    local newGameButton = CreateFrame("Button", nil, side, "UIPanelButtonTemplate")
+    newGameButton:SetSize(54, 20)
+    newGameButton:SetPoint("TOPLEFT", side, "TOPLEFT", 56, -120)
+    newGameButton:SetText("Neu")
+    newGameButton:SetScript("OnClick", function()
+        Tetris.Restart()
+    end)
+
     Label("NÄCHSTE", 0, -154)
     local slotY = -170
     for index = 1, NEXT_COUNT do
@@ -958,6 +966,12 @@ function Tetris.Resume()
     state = "running"
     overlay:Hide()
     Sounds.Play("resume")
+end
+
+-- Bricht die laufende Runde ab und startet sofort neu. Stop sichert dabei den Normal-Punktestand.
+function Tetris.Restart()
+    Tetris.Stop("restart")
+    Tetris.Start(mode)
 end
 
 function Tetris.IsPaused()
