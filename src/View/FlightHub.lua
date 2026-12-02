@@ -35,6 +35,8 @@ local FONT_FRIZ = "Fonts\\FRIZQT__.TTF"
 local FONT_ARIAL = "Fonts\\ARIALN.TTF"
 local FONT_MORPHEUS = "Fonts\\MORPHEUS.TTF"
 local CLICK_SOUND = SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON
+local TURN_ON_SOUND = "Interface\\AddOns\\LidlRoulette\\src\\Media\\Sounds\\FlighGames\\TurnOn.ogg"
+local TURN_OFF_SOUND = "Interface\\AddOns\\LidlRoulette\\src\\Media\\Sounds\\FlighGames\\TurnOff.ogg"
 local PREFIX = "|cff2674cc[L|cffff0000i|rDL Roulette]|r "
 local ACCENT = { 0.25, 0.58, 1 }
 local LIDL_RED = { 1, 0.15, 0.15 }
@@ -933,6 +935,64 @@ end
 -- Ansichten
 -- ---------------------------------------------------------------------------
 
+-- Medaille (Gold, Silber, Bronze) mit Platzierungszahl, rechts neben dem Rekord.
+local MEDAL_SIZE = 13
+local MEDAL_COLORS = {
+    { 1, 0.78, 0.18 },     -- Gold
+    { 0.78, 0.8, 0.86 },   -- Silber
+    { 0.8, 0.5, 0.25 },    -- Bronze
+}
+
+local function CreateMedal(parent, anchor)
+    local medal = CreateFrame("Frame", nil, parent)
+    medal:SetSize(MEDAL_SIZE, MEDAL_SIZE)
+    medal:SetPoint("LEFT", anchor, "RIGHT", 4, 0)
+    medal:Hide()
+
+    medal.rim = medal:CreateTexture(nil, "ARTWORK", nil, 1)
+    medal.rim:SetTexture(CIRCLE)
+    medal.rim:SetAllPoints()
+
+    medal.face = medal:CreateTexture(nil, "ARTWORK", nil, 2)
+    medal.face:SetTexture(CIRCLE)
+    medal.face:SetPoint("TOPLEFT", medal, "TOPLEFT", 1.5, -1.5)
+    medal.face:SetPoint("BOTTOMRIGHT", medal, "BOTTOMRIGHT", -1.5, 1.5)
+
+    medal.shine = medal:CreateTexture(nil, "ARTWORK", nil, 3)
+    medal.shine:SetTexture(CIRCLE)
+    medal.shine:SetSize(5, 3)
+    medal.shine:SetPoint("TOPLEFT", medal, "TOPLEFT", 3, -2.5)
+    medal.shine:SetVertexColor(1, 1, 1, 0.45)
+
+    medal.number = medal:CreateFontString(nil, "OVERLAY")
+    medal.number:SetFont(FONT_FRIZ, 8, "")
+    medal.number:SetPoint("CENTER", medal, "CENTER", 0.5, 0)
+    medal.number:SetTextColor(0.15, 0.1, 0.02)
+    medal.number:SetShadowColor(1, 1, 1, 0.35)
+    medal.number:SetShadowOffset(0.5, -0.5)
+
+    return medal
+end
+
+local function SetMedal(medal, rank)
+    local color = rank and MEDAL_COLORS[rank]
+    medal:SetShown(color ~= nil)
+    if not color then
+        return
+    end
+    medal.rim:SetVertexColor(color[1] * 0.62, color[2] * 0.62, color[3] * 0.62, 1)
+    medal.face:SetVertexColor(color[1], color[2], color[3], 1)
+    medal.number:SetText(tostring(rank))
+end
+
+local function GetOwnRank(gameId, modeId)
+    for rank, entry in ipairs(addonTable.Leaderboard.GetEntries(gameId, modeId)) do
+        if entry.isMe then
+            return rank
+        end
+    end
+end
+
 local function RefreshMenu()
     for _, entry in ipairs(menuEntries) do
         for index, mode in ipairs(entry.game.modes) do
@@ -941,9 +1001,11 @@ local function RefreshMenu()
             if best > 0 then
                 record:SetText(L("record") .. FormatNumber(best))
                 SetColor(record, theme.text.record)
+                SetMedal(entry.medals[index], GetOwnRank(entry.game.id, mode.id))
             else
                 record:SetText(L("noRecord"))
                 SetColor(record, theme.text.muted)
+                SetMedal(entry.medals[index], nil)
             end
         end
     end
@@ -1084,7 +1146,7 @@ local function CreateMenuEntry(game, index, list)
     numeral:SetPoint("TOPRIGHT", ribbon, "TOPLEFT", -8, -9)
     numeral:SetText(ROMAN[index] or tostring(index))
 
-    local entry = { game = game, records = {} }
+    local entry = { game = game, records = {}, medals = {} }
 
     local function ApplyHoverStyle()
         local style = theme.card
@@ -1137,6 +1199,7 @@ local function CreateMenuEntry(game, index, list)
         local record = CreateText(card, 10, "body")
         record:SetPoint("TOP", button, "BOTTOM", 0, -3)
         entry.records[modeIndex] = record
+        entry.medals[modeIndex] = CreateMedal(card, record)
     end
 
     local leaderboardButton = AddButton(CreateFlatButton(card, LEADERBOARD_BUTTON_WIDTH, 22, "ghost"))
@@ -1901,7 +1964,7 @@ function FlightHubUi.Open(isTest)
 
     ShowView("menu")
     frame:Show()
-    PlaySound(CLICK_SOUND)
+    PlaySoundFile(TURN_ON_SOUND, "SFX")
 end
 
 function FlightHubUi.Close(reason)
@@ -1910,6 +1973,9 @@ function FlightHubUi.Close(reason)
     end
     StopActiveGame(reason)
     testMode = false
+    if frame:IsShown() then
+        PlaySoundFile(TURN_OFF_SOUND, "SFX")
+    end
     frame:Hide()
 end
 
