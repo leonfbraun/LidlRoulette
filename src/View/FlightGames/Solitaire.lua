@@ -60,7 +60,6 @@ local FRAME_BLUE = { 0.0, 0.33, 0.66 }
 local GOLD = { 1.0, 0.82, 0.25 }
 local CARD_EDGE = { 0.2, 0.2, 0.24, 1 }
 local FACE_COLOR = { 0.99, 0.98, 0.95, 1 }
-local COURT_FILL = { 0.98, 0.92, 0.76, 1 }
 local BACK_COLOR = { 0.06, 0.24, 0.52, 1 }
 local BACK_LIGHT = { 0.14, 0.42, 0.78 }
 local BACK_DARK = { 0.03, 0.14, 0.34 }
@@ -481,32 +480,71 @@ local function DrawHeart(parent, sublevel, color, x, y, size, list, flipped)
     return side
 end
 
+-- Verschiebt die Ecken eines Rechtecks, um beliebige Vierecke (Rauten, Trapeze) zu zeichnen.
+-- Ecken: 1 oben links, 2 unten links, 3 oben rechts, 4 unten rechts; y wächst hier nach oben.
+local function Quad(parent, sublevel, color, x, y, width, height, offsets, list)
+    local texture = Box(parent, sublevel, color, x, y, width, height, list)
+    for vertex, offset in pairs(offsets) do
+        texture:SetVertexOffset(vertex, offset[1], offset[2])
+    end
+    return texture
+end
+
+local HAS_VERTEX_OFFSET
+do
+    local probe = UIParent:CreateTexture()
+    probe:Hide()
+    HAS_VERTEX_OFFSET = probe.SetVertexOffset ~= nil
+end
+
+-- Karo: schlanke Raute
+local function DrawRhombus(parent, sublevel, color, x, y, width, height, list)
+    if not HAS_VERTEX_OFFSET then
+        Diamond(parent, sublevel, color, x, y, width * 0.8, list)
+        return
+    end
+    Quad(parent, sublevel, color, x, y, width, height, {
+        [1] = { width / 2, 0 },
+        [3] = { 0, -height / 2 },
+        [4] = { -width / 2, 0 },
+        [2] = { 0, height / 2 },
+    }, list)
+end
+
+-- Stiel von Pik und Kreuz: Trapez, das sich nach unten verbreitert
 local function DrawStem(parent, sublevel, color, x, top, bottom, width, list)
     local height = bottom - top
-    Box(parent, sublevel, color, x, top + height / 2, width * 0.28, height, list)
-    Box(parent, sublevel, color, x, bottom - height * 0.22, width * 0.55, height * 0.2, list)
-    Box(parent, sublevel, color, x, bottom - height * 0.07, width, height * 0.16, list)
+    if not HAS_VERTEX_OFFSET then
+        Box(parent, sublevel, color, x, top + height / 2, width * 0.3, height, list)
+        Box(parent, sublevel, color, x, bottom - height * 0.1, width, height * 0.2, list)
+        return
+    end
+    local inset = width * 0.4
+    Quad(parent, sublevel, color, x, top + height / 2, width, height, {
+        [1] = { inset, 0 },
+        [3] = { -inset, 0 },
+    }, list)
 end
 
 local function DrawSuit(parent, suit, x, y, size, color, sublevel, list)
     if suit == 1 then
         DrawHeart(parent, sublevel, color, x, y, size, list, false)
     elseif suit == 2 then
-        Diamond(parent, sublevel, color, x, y, size * 0.66, list)
+        DrawRhombus(parent, sublevel, color, x, y, size * 0.8, size * 1.08, list)
     elseif suit == 3 then
         -- Pik: umgedrehtes Herz mit Stiel, etwas nach oben versetzt
         local side = size / (1 + SQRT2 / 2)
-        local bodyY = y - 0.2 * side
+        local bodyY = y - 0.18 * side
         DrawHeart(parent, sublevel, color, x, bodyY, size, list, true)
-        DrawStem(parent, sublevel, color, x, bodyY + 0.35 * side, bodyY + 1.25 * side, 0.6 * side, list)
+        DrawStem(parent, sublevel, color, x, bodyY + 0.2 * side, bodyY + 1.22 * side, 0.72 * side, list)
     else
-        -- Kreuz: drei Kreise mit Füllung in der Mitte und Stiel
-        local diameter = size * 0.5
-        Disc(parent, sublevel, color, x, y - 0.27 * size, diameter, list)
-        Disc(parent, sublevel, color, x - 0.25 * size, y + 0.07 * size, diameter, list)
-        Disc(parent, sublevel, color, x + 0.25 * size, y + 0.07 * size, diameter, list)
-        Disc(parent, sublevel, color, x, y - 0.02 * size, diameter * 0.55, list)
-        DrawStem(parent, sublevel, color, x, y, y + 0.52 * size, size * 0.36, list)
+        -- Kreuz: drei überlappende Kreise mit Füllung in der Mitte und Stiel
+        local diameter = size * 0.52
+        Disc(parent, sublevel, color, x, y - 0.25 * size, diameter, list)
+        Disc(parent, sublevel, color, x - 0.24 * size, y + 0.08 * size, diameter, list)
+        Disc(parent, sublevel, color, x + 0.24 * size, y + 0.08 * size, diameter, list)
+        Disc(parent, sublevel, color, x, y - 0.02 * size, diameter * 0.6, list)
+        DrawStem(parent, sublevel, color, x, y + 0.02 * size, y + 0.55 * size, size * 0.42, list)
     end
 end
 
@@ -878,45 +916,25 @@ local function CreateCardFace(view, suit, rank, color, parts)
     bottomRank:SetText(RANK_NAMES[rank])
     table.insert(parts, bottomRank)
 
-    DrawSuit(view, suit, CARD_WIDTH - 8, 8.5, 8, color, 3, parts)
-    DrawSuit(view, suit, 8, CARD_HEIGHT - 8.5, 8, color, 3, parts)
+    DrawSuit(view, suit, CARD_WIDTH - 8.5, 9, 9, color, 3, parts)
+    DrawSuit(view, suit, 8.5, CARD_HEIGHT - 9, 9, color, 3, parts)
 
     local centerX, centerY = CARD_WIDTH / 2, CARD_HEIGHT / 2
     if rank >= 11 then
-        -- Bildkarten: eingerahmtes Feld mit Buchstabe und Farbe
-        local frameBorder = NewTexture(view, "ARTWORK", 0, { color[1], color[2], color[3], 0.85 })
-        frameBorder:SetPoint("TOPLEFT", view, "TOPLEFT", 10, -16)
-        frameBorder:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -10, 16)
-        table.insert(parts, frameBorder)
+        -- Bildkarten: dezent getöntes, abgerundetes Feld mit großem Buchstaben und Symbol
+        AppendAll(parts, CreateRounded(view, "ARTWORK", 0, 3, { color[1], color[2], color[3], 0.08 }, 8, 16, 8, 16))
 
-        local frameFill = view:CreateTexture(nil, "ARTWORK", nil, 1)
-        frameFill:SetPoint("TOPLEFT", frameBorder, "TOPLEFT", 1, -1)
-        frameFill:SetPoint("BOTTOMRIGHT", frameBorder, "BOTTOMRIGHT", -1, 1)
-        SetVerticalGradient(frameFill, { COURT_FILL[1] * 0.92, COURT_FILL[2] * 0.88, COURT_FILL[3] * 0.8 }, COURT_FILL)
-        table.insert(parts, frameFill)
-
-        local band = NewTexture(view, "ARTWORK", 2, { GOLD[1], GOLD[2] * 0.85, GOLD[3] * 0.4, 0.9 })
-        band:SetPoint("TOPLEFT", frameFill, "TOPLEFT", 0, -2)
-        band:SetPoint("TOPRIGHT", frameFill, "TOPRIGHT", 0, -2)
-        band:SetHeight(1)
-        table.insert(parts, band)
-        local bandBottom = NewTexture(view, "ARTWORK", 2, { GOLD[1], GOLD[2] * 0.85, GOLD[3] * 0.4, 0.9 })
-        bandBottom:SetPoint("BOTTOMLEFT", frameFill, "BOTTOMLEFT", 0, 2)
-        bandBottom:SetPoint("BOTTOMRIGHT", frameFill, "BOTTOMRIGHT", 0, 2)
-        bandBottom:SetHeight(1)
-        table.insert(parts, bandBottom)
-
-        local letter = CreateText(view, 16)
+        local letter = CreateText(view, 19, nil, CARD_FONT)
         letter:SetPoint("CENTER", view, "TOPLEFT", centerX, -(centerY - 4))
         letter:SetTextColor(color[1], color[2], color[3])
         letter:SetText(RANK_NAMES[rank])
         table.insert(parts, letter)
 
-        DrawSuit(view, suit, centerX, centerY + 8, 8, color, 3, parts)
+        DrawSuit(view, suit, centerX, centerY + 9, 8, color, 3, parts)
     elseif rank == 1 then
         DrawSuit(view, suit, centerX, centerY, 22, color, 3, parts)
     else
-        DrawSuit(view, suit, centerX, centerY, 16, color, 3, parts)
+        DrawSuit(view, suit, centerX, centerY, 17, color, 3, parts)
     end
 end
 
@@ -1015,10 +1033,12 @@ local function CreateFelt()
     felt:SetAllPoints()
     SetVerticalGradient(felt, FELT_DARK, FELT_LIGHT)
 
-    -- weiches Licht von oben auf den Tisch
-    local light = NewTexture(field, "BACKGROUND", -7, { 1, 1, 0.85, 0.07 }, CIRCLE)
-    light:SetSize(FIELD_WIDTH * 1.25, FIELD_HEIGHT * 0.9)
-    light:SetPoint("CENTER", field, "CENTER", 0, 40)
+    -- weiches Licht von oben auf den Tisch (bleibt innerhalb des Spielfelds)
+    local light = field:CreateTexture(nil, "BACKGROUND", nil, -7)
+    light:SetPoint("TOPLEFT")
+    light:SetPoint("TOPRIGHT")
+    light:SetHeight(FIELD_HEIGHT * 0.6)
+    SetVerticalGradient(light, { 1, 1, 0.85 }, { 1, 1, 0.85 }, 0, 0.07)
 
     -- dunkle Ränder
     local vignette = 34

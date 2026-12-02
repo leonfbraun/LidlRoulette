@@ -701,7 +701,7 @@ local function RestorePosition()
 end
 
 local function UpdateTitle()
-    local text = "|cff2674ccL|cffff0000i|rDL Flugspiele"
+    local text = "|cffe10915Kaufland|r Flugspiele"
     if view == "game" and activeGame then
         text = text .. " |cff8899aa-|r " .. activeGame.game.title
         if IsMinimized() and activeGame.game.module.IsPaused() then
@@ -1709,8 +1709,17 @@ local function CreateTitleBar()
     logoLetter:SetPoint("CENTER", logo, "CENTER", 0, 0)
     logoLetter:SetText("L")
 
+    -- Schließen beendet ein laufendes Spiel (Ergebnis wird wie beim Beenden gespeichert).
+    -- Im Flug lässt sich das Fenster mit /lidl flug wieder öffnen.
+    local closeButton = CreateFlatButton(titleBar, 22, 18, "ghost")
+    closeButton:SetPoint("RIGHT", titleBar, "RIGHT", -6, 0)
+    closeButton:SetText("x")
+    closeButton:SetScript("OnClick", function()
+        FlightHubUi.Close("closed")
+    end)
+
     minimizeButton = CreateFlatButton(titleBar, 22, 18, "ghost")
-    minimizeButton:SetPoint("RIGHT", titleBar, "RIGHT", -6, 0)
+    minimizeButton:SetPoint("RIGHT", closeButton, "LEFT", -4, 0)
     minimizeButton:SetScript("OnClick", function()
         FlightHubUi.SetMinimized(not IsMinimized())
     end)

@@ -49,12 +49,17 @@ addonTable.GetPlayerFullName = GetPlayerFullName
 function addonTable:GetTaxSilver(playerLevel)
     playerLevel = playerLevel or UnitLevel("player") or 1
     -- Aufrunden, da die Kommunikation nur ganze Beträge akzeptiert und 0 als "nicht besteuert" gilt.
-    local halfLevel = math.ceil(playerLevel / 2)
+    local baseTax = math.ceil(playerLevel * 0.75)
     if playerLevel <= 20 then
-        return halfLevel
+        return baseTax
     end
 
-    return halfLevel + 5 * math.ceil((playerLevel - 20) / 10)
+    -- Ab Level 50 mindestens 1 Gold, danach 2 Silber pro weiterem Level.
+    if playerLevel >= 50 then
+        return 100 + 2 * (playerLevel - 50)
+    end
+
+    return baseTax + 10 * math.ceil((playerLevel - 20) / 10)
 end
 
 local savedVariablesFrame = CreateFrame("Frame")
@@ -213,7 +218,7 @@ function addonTable:PrintHelp()
     -- print("|cff2674cc/lidl challenge <ID>|r - Zeigt eine bestimmte Challenge zum Testen an.")
     -- print("|cff2674cc/lidl challenges|r - Listet alle verfügbaren Challenges auf.")
     print("|cff2674cc/lidl steuer|r - Zeigt deine Steuern in Silber an.")
-    print("|cff2674cc/lidl flug|r - Öffnet die Flugspiele (am Boden zum Testen).")
+    print("|cff2674cc/lidl flug|r - Öffnet die Kaufland Flugspiele (am Boden zum Testen).")
 end
 
 SLASH_LEVELROULETTE1 = "/lidl"

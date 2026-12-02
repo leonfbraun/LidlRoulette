@@ -86,7 +86,7 @@ local function CreateEnableFlightGamesCheckbox()
     checkbox:SetScript("OnClick", function(self)
         local isChecked = self:GetChecked()
         LidlRouletteDB.settings.areFlightGamesEnabled = isChecked
-        print("|cff2674cc[L|cffff0000i|rDL Roulette]|r Flugspiele " .. (isChecked and "aktiviert" or "deaktiviert"))
+        print("|cff2674cc[L|cffff0000i|rDL Roulette]|r Kaufland Flugspiele " .. (isChecked and "aktiviert" or "deaktiviert"))
         addonTable.FlightHubUi.OnSettingChanged()
     end)
 
