@@ -32,6 +32,11 @@ local JUDGEMENTS = {
     ok = { text = "OK", weight = 0.5, points = 95, color = { 1, 0.62, 0.25 }, particles = 3 },
 }
 local MISS_COLOR = { 1, 0.28, 0.28 }
+local RELEASED_COLOR = { 1, 0.55, 0.25 }
+-- Halte-Noten: Im Chart verlängert jedes "=" hinter einer Note das Halten um einen Schritt.
+local HOLD_POINTS_PER_BEAT = 50 -- vor dem Multiplikator, der beim Anschlagen galt
+local HOLD_RELEASE_TOLERANCE = 0.12 -- so früh vor dem Ende darf losgelassen werden
+local HOLD_SPARK_SECONDS = 0.07
 
 -- Layout
 local LANE_KEYS = { "A", "W", "S", "D" }
@@ -54,6 +59,8 @@ local HIGHWAY_WIDTH = LANE_WIDTH * #LANE_KEYS
 local HIGHWAY_HEIGHT = 570
 local HIT_Y = 72
 local NOTE_SIZE = 62
+local TAIL_WIDTH = 22
+local TAIL_CORE_WIDTH = 8
 local PAD_SIZE = 70
 local PANEL_WIDTH = 178
 local PROGRESS_WIDTH = 720
@@ -157,6 +164,8 @@ local timingSum = 0
 local timingCount = 0
 local judgedWeight = 0
 local judgedNotes = 0
+local holdCount = 0
+local holdsCompleted = 0
 local previousRecord
 local targetReached = false
 local panelsDirty = false
@@ -178,12 +187,13 @@ local function GetMultiplier(comboLength)
     return 1
 end
 
--- targetPercent bezieht sich auf die Maximalpunktzahl: jede Note mindestens "gut" getroffen, ohne Combo-Abriss.
+-- targetPercent bezieht sich auf die Maximalpunktzahl: jede Note mindestens "gut" getroffen, jede
+-- Halte-Note bis zum Ende gehalten, ohne Combo-Abriss.
 -- Aufgerundet auf Zehner, damit das Ziel nie 0 wird und bei 1 genau das Maximum ergibt.
-local function ComputeTargetScore(noteCount, targetPercent)
+local function ComputeTargetScore(noteList, targetPercent)
     local maxScore = 0
-    for streak = 1, noteCount do
-        maxScore = maxScore + MAX_NOTE_POINTS * GetMultiplier(streak)
+    for streak, note in ipairs(noteList) do
+        maxScore = maxScore + (MAX_NOTE_POINTS + (note.holdPoints or 0)) * GetMultiplier(streak)
     end
     return math.ceil(maxScore * targetPercent / 10) * 10
 end
@@ -267,7 +277,7 @@ local function PrepareKeyboard()
     frame:EnableKeyboard(true)
     frame:SetPropagateKeyboardInput(true)
     keyboardReady = true
-    hintText:SetText("Taste drücken, wenn die Note den Kreis erreicht.")
+    hintText:SetText("Taste drücken, wenn die Note den Kreis erreicht.\nBei Linien halten, bis sie enden.")
 end
 
 -- Bei jedem Tastendruck erneut setzen: Der Wert wirkt erst dadurch verlässlich auf genau diese
@@ -373,22 +383,32 @@ local function CreateMarker()
     marker.frame = CreateFrame("Frame", nil, noteLayer)
     marker.frame:SetSize(NOTE_SIZE, NOTE_SIZE)
 
-    marker.glow = CreateCircle(marker.frame, "BACKGROUND", 0, NOTE_SIZE * 1.4)
+    -- Linie der Halte-Note: liegt unter dem Kopf und wird frei über dem Highway verankert.
+    marker.tail = CreateSolid(marker.frame, "BACKGROUND", -2, 1, 1, 1, 1)
+    marker.tail:SetWidth(TAIL_WIDTH)
+    marker.tailCore = CreateSolid(marker.frame, "BACKGROUND", -1, 1, 1, 1, 1)
+    marker.tailCore:SetWidth(TAIL_CORE_WIDTH)
+    marker.tailCore:SetBlendMode("ADD")
+
+    marker.head = CreateFrame("Frame", nil, marker.frame)
+    marker.head:SetAllPoints()
+
+    marker.glow = CreateCircle(marker.head, "BACKGROUND", 0, NOTE_SIZE * 1.4)
     marker.glow:SetPoint("CENTER")
     marker.glow:SetBlendMode("ADD")
 
-    local rim = CreateCircle(marker.frame, "ARTWORK", 0, NOTE_SIZE)
+    local rim = CreateCircle(marker.head, "ARTWORK", 0, NOTE_SIZE)
     rim:SetPoint("CENTER")
     rim:SetVertexColor(0.02, 0.02, 0.04, 1)
 
-    marker.body = CreateCircle(marker.frame, "ARTWORK", 1, NOTE_SIZE - 6)
+    marker.body = CreateCircle(marker.head, "ARTWORK", 1, NOTE_SIZE - 6)
     marker.body:SetPoint("CENTER")
 
-    local shine = CreateCircle(marker.frame, "ARTWORK", 2, NOTE_SIZE * 0.5)
+    local shine = CreateCircle(marker.head, "ARTWORK", 2, NOTE_SIZE * 0.5)
     shine:SetPoint("CENTER", 0, NOTE_SIZE * 0.16)
     shine:SetVertexColor(1, 1, 1, 0.22)
 
-    marker.label = CreateText(marker.frame, 24)
+    marker.label = CreateText(marker.head, 24)
     marker.label:SetPoint("CENTER")
     table.insert(markerPool, marker)
     return marker
@@ -413,6 +433,16 @@ local function AcquireMarker(note, now)
         CreateColor(color[1] * 0.55, color[2] * 0.55, color[3] * 0.55, 1),
         CreateColor(color[1], color[2], color[3], 1))
     marker.glow:SetVertexColor(color[1], color[2], color[3], 0.3)
+    marker.head:Show()
+    if note.endT then
+        marker.tail:SetColorTexture(color[1], color[2], color[3], 0.6)
+        marker.tailCore:SetColorTexture(color[1] * 0.5 + 0.5, color[2] * 0.5 + 0.5, color[3] * 0.5 + 0.5, 0.45)
+        marker.tail:Show()
+        marker.tailCore:Show()
+    else
+        marker.tail:Hide()
+        marker.tailCore:Hide()
+    end
     marker.frame:SetAlpha(0)
     marker.frame:Show()
     note.marker = marker
@@ -542,9 +572,18 @@ local function UpdateEffects(now, frameSeconds)
             end
         end
 
+        local holding = 0
+        if lane.holdNote then
+            holding = 0.5 + 0.15 * math.sin(now * 18)
+            if not lane.sparkAt or now - lane.sparkAt >= HOLD_SPARK_SECONDS then
+                lane.sparkAt = now
+                SpawnParticles(key, 1, LANE_COLORS[key])
+            end
+        end
+
         local flash = lane.flashAt and math.max(0, 1 - (now - lane.flashAt) / FLASH_SECONDS) or 0
-        lane.padFill:SetAlpha(math.max(pressed * 0.55, hint, flash))
-        lane.beam:SetAlpha(math.max(pressed * 0.28, flash * 0.75))
+        lane.padFill:SetAlpha(math.max(pressed * 0.55, hint, flash, holding))
+        lane.beam:SetAlpha(math.max(pressed * 0.28, flash * 0.75, holding * 0.6))
 
         if flash > 0 then
             local size = PAD_SIZE * (1 + (1 - flash) * 0.9)
@@ -618,12 +657,87 @@ local function RegisterMiss(note, popupKey, popupText)
         note.marker.body:SetVertexColor(0.3, 0.3, 0.34, 1)
         note.marker.glow:SetVertexColor(0, 0, 0, 0)
         note.marker.label:SetTextColor(0.65, 0.65, 0.7)
+        note.marker.tail:SetColorTexture(0.3, 0.3, 0.34, 0.5)
+        note.marker.tailCore:SetColorTexture(0, 0, 0, 0)
     end
     PlayPopup(laneViews[popupKey].popup, popupText, MISS_COLOR)
     missFlashAt = GetTime()
 end
 
-local function RegisterHit(note, timing)
+local function AddScore(points)
+    score = score + points
+    if not targetReached and score >= targetScore then
+        targetReached = true
+        PlayPopup(bannerPopup, "ZIEL ERREICHT!", { 1, 0.84, 0.25 })
+        PlaySound(TARGET_REACHED_SOUND)
+    end
+end
+
+-- Halte-Punkte fließen laufend ein, damit der Score beim Halten sichtbar hochzählt.
+local function AwardHoldPoints(note, elapsed)
+    local progress = math.max(0, math.min(1, (elapsed - note.t) / (note.endT - note.t)))
+    local earned = math.floor(note.holdPoints * progress) * note.holdMultiplier
+    if earned > note.holdAwarded then
+        AddScore(earned - note.holdAwarded)
+        note.holdAwarded = earned
+    end
+end
+
+local function FinishHold(note, completed, elapsed)
+    local lane = laneViews[note.key]
+    lane.holdNote = nil
+    note.holding = false
+
+    if completed then
+        AwardHoldPoints(note, note.endT)
+        holdsCompleted = holdsCompleted + 1
+        lane.flashAt = GetTime()
+        SpawnParticles(note.key, 10, LANE_COLORS[note.key])
+        PlayPopup(lane.popup, "GEHALTEN!", JUDGEMENTS.perfect.color, "+" .. FormatNumber(note.holdAwarded))
+        if note.marker then
+            ReleaseMarker(note.marker)
+        end
+        return
+    end
+
+    -- Der Rest der Linie fällt ausgegraut weiter, der Kopf ist bereits gespielt.
+    note.tailFrom = elapsed
+    if note.marker then
+        note.marker.head:Hide()
+        note.marker.tail:SetColorTexture(0.3, 0.3, 0.34, 0.5)
+        note.marker.tailCore:SetColorTexture(0, 0, 0, 0)
+    end
+    PlayPopup(lane.popup, "LOSGELASSEN", RELEASED_COLOR)
+end
+
+-- Bewusst über IsKeyDown statt OnKeyUp: Weil die Tasten ans Spiel weitergehen, kommt das
+-- Loslassen beim Frame nicht verlässlich an.
+local function IsLaneHeld(lane, key)
+    if lane.holdByMouse then
+        return IsMouseButtonDown("LeftButton")
+    end
+    if IsKeyDown then
+        return IsKeyDown(key)
+    end
+    return true
+end
+
+local function UpdateHolds(elapsed)
+    for _, key in ipairs(LANE_KEYS) do
+        local lane = laneViews[key]
+        local note = lane.holdNote
+        if note then
+            AwardHoldPoints(note, math.min(elapsed, note.endT))
+            if elapsed >= note.endT or (note.endT - elapsed <= HOLD_RELEASE_TOLERANCE and not IsLaneHeld(lane, key)) then
+                FinishHold(note, true, elapsed)
+            elseif not IsLaneHeld(lane, key) then
+                FinishHold(note, false, elapsed)
+            end
+        end
+    end
+end
+
+local function RegisterHit(note, timing, byMouse)
     local timingError = math.abs(timing)
     local judgementKey = timingError <= PERFECT_WINDOW and "perfect" or timingError <= GOOD_WINDOW and "good" or "ok"
     local judgement = JUDGEMENTS[judgementKey]
@@ -636,18 +750,20 @@ local function RegisterHit(note, timing)
     timingCount = timingCount + 1
     SetCombo(combo + 1)
 
-    score = score + judgement.points * multiplier
-    if not targetReached and score >= targetScore then
-        targetReached = true
-        PlayPopup(bannerPopup, "ZIEL ERREICHT!", { 1, 0.84, 0.25 })
-        PlaySound(TARGET_REACHED_SOUND)
-    end
+    AddScore(judgement.points * multiplier)
 
-    if note.marker then
+    local lane = laneViews[note.key]
+    if note.endT then
+        note.holding = true
+        note.holdMultiplier = multiplier
+        note.holdAwarded = 0
+        lane.holdNote = note
+        lane.holdByMouse = byMouse
+        lane.sparkAt = nil
+    elseif note.marker then
         ReleaseMarker(note.marker)
     end
 
-    local lane = laneViews[note.key]
     lane.flashAt = GetTime()
     comboPopup.pulseAt = lane.flashAt
     SpawnParticles(note.key, judgement.particles, LANE_COLORS[note.key])
@@ -660,8 +776,12 @@ end
 
 -- Sucht unter allen offenen Noten im Trefffenster die nächste mit passender Taste. Gibt es keine,
 -- kostet der Druck die nächstgelegene Note, damit wildes Drücken aller Tasten sich nicht lohnt.
-local function HandlePress(key)
+local function HandlePress(key, byMouse)
     if not active or not LANE_COLORS[key] then
+        return
+    end
+    -- Während des Haltens kann ein weiterer Druck derselben Taste nur die Tastenwiederholung sein.
+    if laneViews[key].holdNote then
         return
     end
 
@@ -692,7 +812,7 @@ local function HandlePress(key)
     end
 
     if matching then
-        RegisterHit(matching, elapsed - matching.t)
+        RegisterHit(matching, elapsed - matching.t, byMouse)
     elseif nearest and nearestError <= WRONG_KEY_WINDOW then
         RegisterMiss(nearest, key, "FALSCH")
         PlayPopup(laneViews[nearest.key].popup, "MISS", MISS_COLOR)
@@ -732,6 +852,9 @@ local function ShowResults(taxSilver, canceled)
         string.format("|cff73ff8cPerfekt %d|r   |cffffe64dGut %d|r   |cffff9e40OK %d|r   |cffff4747Miss %d|r",
             counts.perfect, counts.good, counts.ok, counts.miss),
     }
+    if holdCount > 0 then
+        table.insert(lines, string.format("Gehalten  %d / %d", holdsCompleted, holdCount))
+    end
     if timingCount > 0 then
         local meanTiming = timingSum / timingCount * 1000
         table.insert(lines, string.format("Timing  im Schnitt %d ms %s",
@@ -772,6 +895,12 @@ local function StopGame(showResult, canceled)
     end
     RestoreBackgroundMusic()
     musicStarted = false
+    for _, lane in pairs(laneViews) do
+        if lane.holdNote then
+            lane.holdNote.holding = false
+            lane.holdNote = nil
+        end
+    end
     for index = #activeMarkers, 1, -1 do
         ReleaseMarker(activeMarkers[index])
     end
@@ -874,16 +1003,43 @@ local function UpdateGame(now)
         end
     end
 
+    UpdateHolds(elapsed)
+
     for index = #activeMarkers, 1, -1 do
         local marker = activeMarkers[index]
-        local untilHit = marker.note.t - elapsed
-        if untilHit < -NOTE_TAIL_SECONDS then
+        local note = marker.note
+        local untilHit = note.t - elapsed
+        if (note.endT or note.t) - elapsed < -NOTE_TAIL_SECONDS then
             ReleaseMarker(marker)
         else
+            local laneX = laneViews[note.key].x
+            -- Beim Halten bleibt der Kopf im Kreis stehen und die Linie wird von unten aufgezehrt.
+            local headY = note.holding and HIT_Y or HIT_Y + untilHit * NOTE_SPEED
             marker.frame:ClearAllPoints()
-            marker.frame:SetPoint("CENTER", highway, "BOTTOM", laneViews[marker.note.key].x, HIT_Y + untilHit * NOTE_SPEED)
+            marker.frame:SetPoint("CENTER", highway, "BOTTOM", laneX, headY)
+
+            if note.endT then
+                local tailFrom = note.holding and math.max(elapsed, note.t) or note.tailFrom or note.t
+                local tailHeight = (note.endT - tailFrom) * NOTE_SPEED
+                if tailHeight >= 1 then
+                    local tailBottom = HIT_Y + (tailFrom - elapsed) * NOTE_SPEED
+                    marker.tail:ClearAllPoints()
+                    marker.tail:SetPoint("BOTTOM", highway, "BOTTOM", laneX, tailBottom)
+                    marker.tail:SetHeight(tailHeight)
+                    marker.tail:Show()
+                    marker.tailCore:ClearAllPoints()
+                    marker.tailCore:SetPoint("BOTTOM", highway, "BOTTOM", laneX, tailBottom)
+                    marker.tailCore:SetHeight(tailHeight)
+                    marker.tailCore:SetAlpha(note.holding and 0.75 + 0.25 * math.sin(now * 24) or 1)
+                    marker.tailCore:Show()
+                else
+                    marker.tail:Hide()
+                    marker.tailCore:Hide()
+                end
+            end
+
             local alpha = math.min(1, (now - marker.spawnedAt) / NOTE_FADE_SECONDS)
-            marker.frame:SetAlpha(marker.note.judged and alpha * 0.55 or alpha)
+            marker.frame:SetAlpha(note.judged and not note.holding and alpha * 0.55 or alpha)
         end
     end
 
@@ -953,7 +1109,7 @@ local function CreateLane(index, key, padLayer)
     pad:SetPoint("CENTER", highway, "BOTTOM", laneX, HIT_Y)
     pad:EnableMouse(true)
     pad:SetScript("OnMouseDown", function()
-        HandlePress(key)
+        HandlePress(key, true)
     end)
 
     local rim = CreateCircle(pad, "ARTWORK", 0, PAD_SIZE)
@@ -1269,6 +1425,7 @@ local function ResetRound()
     timingCount = 0
     judgedWeight = 0
     judgedNotes = 0
+    holdsCompleted = 0
     targetReached = false
     musicStarted = false
 
@@ -1284,6 +1441,8 @@ local function ResetRound()
     for _, lane in pairs(laneViews) do
         lane.flashAt = nil
         lane.pressedAt = nil
+        lane.holdNote = nil
+        lane.sparkAt = nil
         HidePopup(lane.popup)
     end
     SetHype(1)
@@ -1311,7 +1470,9 @@ function GuitarHeroUi:Start(challengeIDArg)
             and type(candidate.targetPercent) == "number" and candidate.targetPercent > 0 and candidate.targetPercent <= 1
             and type(candidate.music) == "string" and candidate.music ~= "" then
             local candidateChart = candidate.chart:gsub("%s", ""):upper()
-            if candidateChart:match("^[WASD%-]+$") and candidateChart:match("[WASD]") then
+            -- "=" ist nur direkt hinter einer Note oder einem weiteren "=" gültig.
+            if candidateChart:match("^[WASD%-=]+$") and candidateChart:match("[WASD]")
+                and not candidateChart:match("^=") and not candidateChart:match("%-=") then
                 table.insert(validSongs, { song = candidate, chart = candidateChart })
             end
         end
@@ -1336,14 +1497,27 @@ function GuitarHeroUi:Start(challengeIDArg)
     local stepDuration = beatDuration / song.stepsPerBeat
     local stepCount = math.min(#selected.chart, math.floor((song.duration - song.beatOffset) / stepDuration) + 1)
     notes = {}
+    holdCount = 0
+    local holdNote
     for step = 0, stepCount - 1 do
-        local key = selected.chart:sub(step + 1, step + 1)
-        if key ~= "-" then
-            table.insert(notes, { key = key, t = song.beatOffset + step * stepDuration })
+        local symbol = selected.chart:sub(step + 1, step + 1)
+        local stepTime = song.beatOffset + step * stepDuration
+        if symbol == "=" then
+            -- Die Linie endet auf dem letzten "=".
+            if not holdNote.endT then
+                holdCount = holdCount + 1
+            end
+            holdNote.endT = stepTime
+            holdNote.holdPoints = math.floor(HOLD_POINTS_PER_BEAT * (stepTime - holdNote.t) / beatDuration + 0.5)
+        elseif symbol == "-" then
+            holdNote = nil
+        else
+            holdNote = { key = symbol, t = stepTime }
+            table.insert(notes, holdNote)
         end
     end
 
-    targetScore = ComputeTargetScore(#notes, song.targetPercent)
+    targetScore = ComputeTargetScore(notes, song.targetPercent)
     local records = GetRecords()
     previousRecord = records and records[song.title]
 
@@ -1357,7 +1531,7 @@ function GuitarHeroUi:Start(challengeIDArg)
     recordText:SetText(previousRecord and ("REKORD  " .. FormatNumber(previousRecord)) or "NOCH KEIN REKORD")
     closeButton:SetText("Abbrechen")
     if not keyboardReady then
-        hintText:SetText("Im Kampf gestartet:\nKreise anklicken, die Tasten\ngehen nach dem Kampf.")
+        hintText:SetText("Im Kampf gestartet:\nKreise anklicken (bei Linien\ngedrückt halten), die Tasten\ngehen nach dem Kampf.")
     end
     progressBar:SetWidth(1)
     UpdatePanels()
