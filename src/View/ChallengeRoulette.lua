@@ -108,7 +108,10 @@ function ChallengeRouletteUi:ShowChallenge(playerName, level, challengeID, chall
     elseif challengeReason == "levelup" then
         titleText:SetText("LEVEL UP!")
         playerText:SetText(playerName .. " ist jetzt Level " .. tostring(level))
-    elseif challengeReason == "duel" then 
+    elseif challengeReason == "halfxp" then
+        titleText:SetText("HALBZEIT!")
+        playerText:SetText(playerName .. " hat die Hälfte von Level " .. tostring(level) .. " geschafft")
+    elseif challengeReason == "duel" then
         titleText:SetText("Duell verloren :(")
         playerText:SetText(playerName .. " wurde mit Level " ..  tostring(level) .. " im Duell besiegt")
     elseif challengeReason == "test" then

@@ -9,6 +9,7 @@ local frame = CreateFrame("Frame")
 
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("PLAYER_LEVEL_UP")
+frame:RegisterEvent("PLAYER_XP_UPDATE")
 frame:RegisterEvent("PLAYER_DEAD")
 frame:RegisterEvent("CHAT_MSG_SYSTEM")
 frame:RegisterEvent("DUEL_FINISHED")
@@ -21,6 +22,11 @@ frame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_LEVEL_UP" then
         local level = ...
         addonTable:OnLocalLevelUp(level)
+    elseif event == "PLAYER_XP_UPDATE" then
+        local unit = ...
+        if unit == "player" then
+            addonTable:CheckHalfXp()
+        end
     elseif event == "PLAYER_DEAD" then
         addonTable:OnLocalDeath()
     elseif event == "CHAT_MSG_ADDON" then

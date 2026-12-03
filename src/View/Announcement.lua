@@ -58,6 +58,8 @@ function AnnouncementUi:ShowAnnouncement(playerName, challengerName, level, chal
         announcementMessage = "|cffffffff" .. playerName .. "|r ist mit Level " .. tostring(level) .. " gestorben"
     elseif command == "LEVELUP" then
         announcementMessage = "Ding, Level Up! |cffffffff" .. playerName .. "|r ist jetzt Level " .. tostring(level)
+    elseif command == "HALFXP" then
+        announcementMessage = "Halbzeit! |cffffffff" .. playerName .. "|r hat die Hälfte von Level " .. tostring(level) .. " geschafft"
     elseif command == "DUEL" then
         announcementMessage = "|cffffffff" .. playerName .. "|r hat ein Duell gegen |cffffffff" .. challengerName .. "|r verloren"
     elseif command == "TIMERFINISHED" then

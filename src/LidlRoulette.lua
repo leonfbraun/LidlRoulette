@@ -78,6 +78,8 @@ function addonTable:Initialize()
     self.Events:RegisterCommunicationEvents()
     self.ChallengeRouletteUi:Initialize()
     self.AnnouncementUi:Initialize()
+    self:InitializeHalfXpTracking()
+    self.isInitialized = true
     self:PrintHelp()
 
 end
@@ -111,6 +113,65 @@ function addonTable:OnLocalLevelUp(playerLevel)
     C_Timer.After(3, function() 
         local command = "LEVELUP"
         self.Communication.SendMessage(command, fullName, playerLevel, challengeID, eventID)
+    end)
+end
+
+-- Gibt true zurück, wenn der Spieler mindestens die Hälfte der XP des aktuellen Levels hat.
+local function IsPastHalfXp()
+    if IsPlayerAtEffectiveMaxLevel and IsPlayerAtEffectiveMaxLevel() then
+        return false
+    end
+
+    local currentXp = UnitXP("player") or 0
+    local maxXp = UnitXPMax("player") or 0
+    if maxXp <= 0 then
+        return false
+    end
+
+    return currentXp * 2 >= maxXp
+end
+
+-- Beim Login: Ist die Hälfte bereits erreicht, gilt das Halbzeit-Event für dieses Level als erledigt,
+-- damit nach einem Reload/Login nicht nachträglich eine Challenge gerollt wird.
+function addonTable:InitializeHalfXpTracking()
+    if IsPastHalfXp() then
+        LidlRouletteDB.halfXpLevel = UnitLevel("player")
+    end
+end
+
+function addonTable:CheckHalfXp()
+    if not self.isInitialized then
+        return
+    end
+
+    local playerLevel = UnitLevel("player") or 1
+    if LidlRouletteDB.halfXpLevel == playerLevel or not IsPastHalfXp() then
+        return
+    end
+
+    LidlRouletteDB.halfXpLevel = playerLevel
+    self:OnLocalHalfXp(playerLevel)
+end
+
+function addonTable:OnLocalHalfXp(playerLevel)
+    local fullName = GetPlayerFullName()
+
+    local eventID = self:CreateEventID()
+    local challengeID
+    if LidlRouletteDB.settings.isRouletteEnabled == true then
+        challengeID = self.Roulette.Roll("halfxp")
+    end
+
+    print("|cff2674cc[L|cffff0000i|rDL Roulette]|r " .. fullName ..
+        " hat die Hälfte von Level " .. tostring(playerLevel) .. " geschafft!")
+    if challengeID then
+        self.ChallengeRouletteUi:ShowChallenge(fullName, playerLevel, challengeID, "halfxp")
+    end
+
+    self.ProcessedEvents[eventID] = true
+
+    C_Timer.After(3, function()
+        self.Communication.SendMessage("HALFXP", fullName, playerLevel, challengeID, eventID)
     end)
 end
 
@@ -229,6 +290,12 @@ SlashCmdList["LEVELROULETTE"] = function(message)
     if message == "test" then
         local level = UnitLevel("player") or 1
         addonTable:OnLocalLevelUp(level)
+        return
+    end
+
+    if message == "testhalb" then
+        local level = UnitLevel("player") or 1
+        addonTable:OnLocalHalfXp(level)
         return
     end
 
