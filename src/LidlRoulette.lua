@@ -264,7 +264,7 @@ function addonTable.handleDuelResult(message)
         if pursuer == fullName then
             print("Duell-Ergebnis: Du hast GEWONNEN, weil " .. fleer .. " abgehauen ist!")
         elseif fleer == fullName then
-            addonTable:OnLocalDuelLoss(winner, loser)
+            addonTable:OnLocalDuelLoss(pursuer, fleer)
         end
         return
     end
