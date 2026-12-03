@@ -32,4 +32,5 @@ src/View/FlightGames/GnomeJump.lua
 src/View/FlightGames/Snake.lua
 src/View/FlightGames/Solitaire.lua
 src/View/FlightGames/GemRush.lua
+src/View/FlightGames/GuitarHero.lua
 src/Controller/Flight.lua

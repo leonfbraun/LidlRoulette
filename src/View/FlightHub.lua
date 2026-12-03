@@ -4,7 +4,12 @@ local addonName, addonTable = ...
 -- { id, title, description, modes = { { id, title }, ... },
 --   accent (optional, { r, g, b } für Karte und Buttons), monogram (optional, Buchstabe der Kachel),
 --   scoreLabel (Spalte der Bestenliste, Standard "PUNKTE"), secondaryLabel (optionale zweite Spalte),
---   module = { Create(parent), Start(modeId), Pause(), Stop(reason), IsPaused() } }
+--   formatSecondary (optional, function(wert) -> Text der zweiten Spalte),
+--   selectModeInGame (optional: Karte zeigt nur einen Button playLabel, das Spiel wählt den Modus
+--   selbst, z. B. den Song; Start bekommt dann nil),
+--   module = { Create(parent), Start(modeId), Pause(), Stop(reason), IsPaused(),
+--              GetLeaderboardMode() (optional: Modus, den die Bestenliste zuerst zeigt) } }
+-- Mehr Modi als Reiter in die Bestenliste passen, werden dort mit Pfeilen durchgeblättert.
 addonTable.FlightGames = addonTable.FlightGames or {}
 
 addonTable.FlightHubUi = {}
@@ -69,6 +74,7 @@ local leaderboardEmptyText
 local leaderboardScoreHeader
 local leaderboardSecondaryHeader
 local leaderboardTabs = {}
+local leaderboardPager
 local leaderboardRows = {}
 local leaderboardGame
 local leaderboardModeId
@@ -772,19 +778,40 @@ local function RefreshLeaderboard()
     end
 
     local guildName = addonTable.Leaderboard.GetGuildName()
-    leaderboardHeading:SetText(leaderboardGame.title .. " |cff8899aa-|r " .. GetModeTitle(leaderboardGame, leaderboardModeId))
+    local modes = leaderboardGame.modes
+    local paged = #modes > #leaderboardTabs
+    if paged then
+        -- Der Modus (z. B. ein langer Songtitel) steht im Umschalter, die Überschrift bleibt kurz.
+        leaderboardHeading:SetText(leaderboardGame.title)
+    else
+        leaderboardHeading:SetText(leaderboardGame.title .. " |cff8899aa-|r " .. GetModeTitle(leaderboardGame, leaderboardModeId))
+    end
     leaderboardSubheading:SetText(guildName and ("Gilde: " .. guildName) or "Keine Gilde - nur deine eigenen Rekorde")
     leaderboardScoreHeader:SetText(leaderboardGame.scoreLabel or "PUNKTE")
     leaderboardSecondaryHeader:SetText(leaderboardGame.secondaryLabel or "")
 
     for index, tab in ipairs(leaderboardTabs) do
-        local mode = leaderboardGame.modes[index]
-        tab:SetShown(mode ~= nil)
+        local mode = not paged and modes[index]
+        tab:SetShown(mode and true or false)
         if mode then
             tab:SetText(mode.title)
             tab:SetEnabled(mode.id ~= leaderboardModeId)
             SetButtonAccent(tab, leaderboardGame.accent)
         end
+    end
+
+    leaderboardPager:SetShown(paged)
+    if paged then
+        local position = 1
+        for index, mode in ipairs(modes) do
+            if mode.id == leaderboardModeId then
+                position = index
+            end
+        end
+        leaderboardPager.label:SetText(GetModeTitle(leaderboardGame, leaderboardModeId))
+        leaderboardPager.count:SetText(position .. " / " .. #modes)
+        SetButtonAccent(leaderboardPager.previous, leaderboardGame.accent)
+        SetButtonAccent(leaderboardPager.next, leaderboardGame.accent)
     end
 
     local entries = addonTable.Leaderboard.GetEntries(leaderboardGame.id, leaderboardModeId)
@@ -811,7 +838,8 @@ local function RefreshLeaderboard()
             local entry = item.entry
             row.rank:SetText(item.rank .. ".")
             row.name:SetText(entry.name)
-            row.lines:SetText(tostring(entry.lines))
+            row.lines:SetText(leaderboardGame.formatSecondary and leaderboardGame.formatSecondary(entry.lines)
+                or tostring(entry.lines))
             row.lines:SetShown(leaderboardGame.secondaryLabel ~= nil)
             row.score:SetText(FormatNumber(entry.score))
 
@@ -856,6 +884,56 @@ local function CreateLeaderboard()
         end)
         leaderboardTabs[index] = tab
     end
+
+    -- Umschalter für Spiele mit mehr Modi als Reitern (z. B. ein Modus pro Song).
+    leaderboardPager = CreateFrame("Frame", nil, leaderboardPanel)
+    leaderboardPager:SetSize(CARD_WIDTH, 22)
+    leaderboardPager:SetPoint("TOPLEFT", leaderboardPanel, "TOPLEFT", 16, -58)
+    leaderboardPager:Hide()
+
+    local function Page(step)
+        local modes = leaderboardGame.modes
+        local position = 1
+        for index, mode in ipairs(modes) do
+            if mode.id == leaderboardModeId then
+                position = index
+            end
+        end
+        leaderboardModeId = modes[(position - 1 + step) % #modes + 1].id
+        PlaySound(CLICK_SOUND)
+        RefreshLeaderboard()
+        for _, play in ipairs(leaderboardIntros) do
+            play()
+        end
+    end
+
+    leaderboardPager.previous = CreateFlatButton(leaderboardPager, 28, 22, "ghost")
+    leaderboardPager.previous:SetPoint("LEFT", leaderboardPager, "LEFT", 0, 0)
+    leaderboardPager.previous:SetText("<")
+    leaderboardPager.previous:SetScript("OnClick", function()
+        Page(-1)
+    end)
+
+    leaderboardPager.next = CreateFlatButton(leaderboardPager, 28, 22, "ghost")
+    leaderboardPager.next:SetPoint("RIGHT", leaderboardPager, "RIGHT", 0, 0)
+    leaderboardPager.next:SetText(">")
+    leaderboardPager.next:SetScript("OnClick", function()
+        Page(1)
+    end)
+
+    leaderboardPager.count = CreateText(leaderboardPager, 10, "body", "secondary")
+    leaderboardPager.count:SetPoint("RIGHT", leaderboardPager.next, "LEFT", -6, 0)
+
+    leaderboardPager.label = CreateText(leaderboardPager, 12, "body", "primary")
+    leaderboardPager.label:SetPoint("LEFT", leaderboardPager.previous, "RIGHT", 6, 0)
+    leaderboardPager.label:SetPoint("RIGHT", leaderboardPager.count, "LEFT", -6, 0)
+    leaderboardPager.label:SetWordWrap(false)
+
+    -- Mausrad über dem Umschalter blättert ebenfalls.
+    leaderboardPager:EnableMouseWheel(true)
+    leaderboardPager:SetScript("OnMouseWheel", function(_, delta)
+        Page(delta > 0 and -1 or 1)
+    end)
 
     local function Column(parent, size, anchor, x, justify, colorKey)
         local text = CreateText(parent, size, "body", colorKey)
@@ -993,9 +1071,39 @@ local function GetOwnRank(gameId, modeId)
     end
 end
 
+-- Karte mit nur einem Spielen-Button: zählt, in wie vielen Modi man einen Rekord hat,
+-- die Medaille zeigt die beste Platzierung über alle Modi.
+local function RefreshSummary(entry)
+    local game = entry.game
+    local withRecord = 0
+    local bestRank
+    for _, mode in ipairs(game.modes) do
+        if addonTable.Leaderboard.GetPersonalBest(game.id, mode.id) > 0 then
+            withRecord = withRecord + 1
+            local rank = GetOwnRank(game.id, mode.id)
+            if rank and (not bestRank or rank < bestRank) then
+                bestRank = rank
+            end
+        end
+    end
+
+    local record = entry.records[1]
+    if withRecord > 0 then
+        record:SetText(string.format("Rekorde: %d / %d", withRecord, #game.modes))
+        SetColor(record, theme.text.record)
+    else
+        record:SetText(L("noRecord"))
+        SetColor(record, theme.text.muted)
+    end
+    SetMedal(entry.medals[1], bestRank)
+end
+
 local function RefreshMenu()
     for _, entry in ipairs(menuEntries) do
-        for index, mode in ipairs(entry.game.modes) do
+        if entry.game.selectModeInGame then
+            RefreshSummary(entry)
+        end
+        for index, mode in ipairs(entry.game.selectModeInGame and {} or entry.game.modes) do
             local best = addonTable.Leaderboard.GetPersonalBest(entry.game.id, mode.id)
             local record = entry.records[index]
             if best > 0 then
@@ -1187,7 +1295,13 @@ local function CreateMenuEntry(game, index, list)
         return button
     end
 
-    for modeIndex, mode in ipairs(game.modes) do
+    -- Wählt das Spiel den Modus selbst (z. B. den Song), gibt es nur einen Button.
+    local cardModes = game.modes
+    if game.selectModeInGame then
+        cardModes = { { title = game.playLabel or "Spielen" } }
+    end
+
+    for modeIndex, mode in ipairs(cardModes) do
         local button = AddButton(CreateFlatButton(card, MODE_BUTTON_WIDTH, 22, "solid", accent))
         button:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 14 + (modeIndex - 1) * (MODE_BUTTON_WIDTH + 6), 18)
         button:SetText(mode.title)
@@ -1207,7 +1321,7 @@ local function CreateMenuEntry(game, index, list)
     BindString(leaderboardButton, "leaderboard")
     leaderboardButton:SetScript("OnClick", function()
         PlaySound(CLICK_SOUND)
-        ShowLeaderboard(game)
+        ShowLeaderboard(game, game.module.GetLeaderboardMode and game.module.GetLeaderboardMode())
     end)
 
     OnTheme(function(current)
